@@ -1,53 +1,114 @@
-// Service Viewer Frontend Logic
+// Service Viewer Frontend Logic (systemd & Docker 통합 대시보드)
+
+// Global State
+let currentTab = "systemd";
+
+// systemd State
 let allServices = [];
 let currentFilter = "all";
 let currentSearch = "";
-let activeLogService = null;
-let logRefreshTimer = null;
 let activeEditService = null;
+
+// Docker State
+let allContainers = [];
+let currentDockerFilter = "all";
+let currentDockerSearch = "";
+let dockerAutoPollTimer = null;
+
+// Shared Log Viewer State
+let activeLogTarget = null; // { type: 'systemd'|'docker', id: string, name: string }
+let logRefreshTimer = null;
 
 // Initialize on DOM ready
 document.addEventListener("DOMContentLoaded", () => {
   initEventListeners();
   loadServices();
-  // Periodic background refresh every 10 seconds
+  loadDockerContainers(true);
+
+  // Background refresh for systemd every 10 seconds
   setInterval(() => {
-    if (!document.querySelector(".modal-overlay.show")) {
+    if (currentTab === "systemd" && !document.querySelector(".modal-overlay.show")) {
       loadServices(true);
     }
   }, 10000);
+
+  // Background refresh for Docker every 5 seconds (if toggle is active)
+  initDockerAutoPolling();
 });
 
 function initEventListeners() {
-  // Global Refresh
-  document.getElementById("btn-refresh").addEventListener("click", () => loadServices());
+  // Navigation Tabs Switching (systemd vs docker)
+  document.querySelectorAll(".nav-tab").forEach(tab => {
+    tab.addEventListener("click", () => {
+      const targetView = tab.dataset.tab;
+      switchTab(targetView);
+    });
+  });
 
-  // Search input
+  // Global Refresh Button
+  document.getElementById("btn-refresh").addEventListener("click", () => {
+    if (currentTab === "systemd") {
+      loadServices();
+    } else {
+      loadDockerContainers();
+    }
+  });
+
+  // --- systemd Listeners ---
   document.getElementById("service-search").addEventListener("input", (e) => {
     currentSearch = e.target.value.toLowerCase().trim();
     renderServices();
   });
 
-  // Filter pills
-  document.querySelectorAll(".pill").forEach(pill => {
+  document.querySelectorAll("#section-systemd .pill").forEach(pill => {
     pill.addEventListener("click", () => {
-      document.querySelectorAll(".pill").forEach(p => p.classList.remove("active"));
+      document.querySelectorAll("#section-systemd .pill").forEach(p => p.classList.remove("active"));
       pill.classList.add("active");
       currentFilter = pill.dataset.filter;
       renderServices();
     });
   });
 
-  // KPI card clicks as filters
-  document.querySelectorAll(".kpi-card").forEach(card => {
+  document.querySelectorAll("#section-systemd .kpi-card").forEach(card => {
     card.addEventListener("click", () => {
       const filter = card.dataset.filter;
-      const targetPill = document.querySelector(`.pill[data-filter="${filter}"]`);
+      const targetPill = document.querySelector(`#section-systemd .pill[data-filter="${filter}"]`);
       if (targetPill) targetPill.click();
     });
   });
 
-  // Modal close buttons
+  // --- Docker Listeners ---
+  document.getElementById("docker-search").addEventListener("input", (e) => {
+    currentDockerSearch = e.target.value.toLowerCase().trim();
+    renderDockerContainers();
+  });
+
+  document.querySelectorAll("#docker-filter-pills .pill").forEach(pill => {
+    pill.addEventListener("click", () => {
+      document.querySelectorAll("#docker-filter-pills .pill").forEach(p => p.classList.remove("active"));
+      pill.classList.add("active");
+      currentDockerFilter = pill.dataset.dockerFilter;
+      renderDockerContainers();
+    });
+  });
+
+  document.querySelectorAll("#section-docker .kpi-card[data-docker-filter]").forEach(card => {
+    card.addEventListener("click", () => {
+      const filter = card.dataset.dockerFilter;
+      const targetPill = document.querySelector(`#docker-filter-pills .pill[data-docker-filter="${filter}"]`);
+      if (targetPill) targetPill.click();
+    });
+  });
+
+  document.getElementById("docker-auto-poll").addEventListener("change", (e) => {
+    if (e.target.checked) {
+      initDockerAutoPolling();
+    } else {
+      stopDockerAutoPolling();
+    }
+  });
+
+  // --- Modal Shared Listeners ---
   document.querySelectorAll("[data-close]").forEach(btn => {
     btn.addEventListener("click", () => {
       const modalId = btn.dataset.close;
@@ -55,21 +116,19 @@ function initEventListeners() {
     });
   });
 
-  // Close modal on background click
   document.querySelectorAll(".modal-overlay").forEach(overlay => {
     overlay.addEventListener("click", (e) => {
       if (e.target === overlay) closeModal(overlay.id);
     });
   });
 
-
-  // Log Modal controls
+  // Log Modal Controls
   document.getElementById("log-lines").addEventListener("change", () => {
-    if (activeLogService) loadServiceLogs(activeLogService);
+    if (activeLogTarget) loadTargetLogs(activeLogTarget);
   });
 
   document.getElementById("btn-refresh-logs").addEventListener("click", () => {
-    if (activeLogService) loadServiceLogs(activeLogService);
+    if (activeLogTarget) loadTargetLogs(activeLogTarget);
   });
 
   document.getElementById("btn-copy-logs").addEventListener("click", () => {
@@ -82,7 +141,7 @@ function initEventListeners() {
   document.getElementById("log-auto-refresh").addEventListener("change", (e) => {
     if (e.target.checked) {
       logRefreshTimer = setInterval(() => {
-        if (activeLogService) loadServiceLogs(activeLogService, true);
+        if (activeLogTarget) loadTargetLogs(activeLogTarget, true);
       }, 3000);
     } else {
       clearInterval(logRefreshTimer);
@@ -90,14 +149,53 @@ function initEventListeners() {
     }
   });
 
-  // Save Unit File
+  // Save Unit File (systemd)
   document.getElementById("btn-save-unit").addEventListener("click", handleSaveUnit);
 }
 
-// Fetch and render services
+// Switch between systemd and Docker tabs
+function switchTab(tabName) {
+  currentTab = tabName;
+
+  document.querySelectorAll(".nav-tab").forEach(tab => {
+    tab.classList.toggle("active", tab.dataset.tab === tabName);
+  });
+
+  document.getElementById("section-systemd").style.display = tabName === "systemd" ? "block" : "none";
+  document.getElementById("section-docker").style.display = tabName === "docker" ? "block" : "none";
+
+  if (tabName === "systemd") {
+    loadServices();
+  } else {
+    loadDockerContainers();
+  }
+}
+
+// Docker polling timer management
+function initDockerAutoPolling() {
+  stopDockerAutoPolling();
+  dockerAutoPollTimer = setInterval(() => {
+    if (currentTab === "docker" && !document.querySelector(".modal-overlay.show")) {
+      loadDockerContainers(true);
+    }
+  }, 5000);
+}
+
+function stopDockerAutoPolling() {
+  if (dockerAutoPollTimer) {
+    clearInterval(dockerAutoPollTimer);
+    dockerAutoPollTimer = null;
+  }
+}
+
+
+/* =========================================================================
+   1. systemd Services Logic
+   ========================================================================= */
+
 async function loadServices(silent = false) {
   const btnRefresh = document.getElementById("btn-refresh");
-  if (!silent) btnRefresh.classList.add("btn-loading");
+  if (!silent && currentTab === "systemd") btnRefresh.classList.add("btn-loading");
 
   try {
     const res = await fetch("/api/services");
@@ -105,17 +203,17 @@ async function loadServices(silent = false) {
     const data = await res.json();
 
     allServices = data.services || [];
-    updateKPIs(data.stats || {});
+    updateSystemdKPIs(data.stats || {});
+    document.getElementById("badge-systemd-count").innerText = allServices.length;
     renderServices();
   } catch (err) {
-    if (!silent) showToast(err.message, "error");
+    if (!silent && currentTab === "systemd") showToast(err.message, "error");
   } finally {
     btnRefresh.classList.remove("btn-loading");
   }
 }
 
-// Update KPI Header Numbers
-function updateKPIs(stats) {
+function updateSystemdKPIs(stats) {
   document.getElementById("kpi-total").innerText = stats.total || 0;
   document.getElementById("kpi-running").innerText = stats.running || 0;
   document.getElementById("kpi-stopped").innerText = stats.stopped || 0;
@@ -123,13 +221,11 @@ function updateKPIs(stats) {
   document.getElementById("kpi-enabled").innerText = stats.enabled || 0;
 }
 
-// Render cards
 function renderServices() {
   const grid = document.getElementById("services-grid");
   const emptyState = document.getElementById("empty-state");
 
   let filtered = allServices.filter(svc => {
-    // Text search
     if (currentSearch) {
       const matchName = svc.name.toLowerCase().includes(currentSearch);
       const matchDesc = (svc.description || "").toLowerCase().includes(currentSearch);
@@ -137,7 +233,6 @@ function renderServices() {
       if (!matchName && !matchDesc && !matchCat) return false;
     }
 
-    // Pill filter
     if (currentFilter === "running") return svc.is_running;
     if (currentFilter === "stopped") return !svc.is_running && !svc.is_failed;
     if (currentFilter === "failed") return svc.is_failed;
@@ -153,16 +248,14 @@ function renderServices() {
 
   emptyState.style.display = "none";
   grid.innerHTML = filtered.map(svc => createServiceCardHTML(svc)).join("");
-
-  // Attach card event listeners
-  attachCardEvents();
+  attachServiceCardEvents();
 }
 
 function createServiceCardHTML(svc) {
   const isRunning = svc.is_running;
   const isFailed = svc.is_failed;
   const cardClass = isRunning ? "running" : (isFailed ? "failed" : "stopped");
-  
+
   let statusBadge = "";
   if (isRunning) {
     statusBadge = `<span class="status-badge active"><span class="status-pulse"></span> Running</span>`;
@@ -179,7 +272,7 @@ function createServiceCardHTML(svc) {
   const enableBtnClass = svc.is_enabled ? "btn-secondary" : "btn-ghost";
 
   const isSelf = svc.is_self || svc.name === "service-viewer.service";
-  const selfBadge = isSelf ? `<span class="self-tag" title="현재 실행 중인 Service Viewer 대시보드 자체입니다">🛡️ 대시보드 본체</span>` : "";
+  const selfBadge = isSelf ? `<span class="self-tag" title="현재 실행 중인 대시보드 본체">🛡️ 본체</span>` : "";
 
   return `
     <div class="service-card ${cardClass}" data-name="${svc.name}">
@@ -224,9 +317,6 @@ function createServiceCardHTML(svc) {
             <button class="btn btn-sm btn-ghost" disabled title="자체 보호: 대시보드 자기 자신은 웹 화면에서 중지할 수 없습니다">
               🔒 중지 불가
             </button>
-            <button class="btn btn-sm btn-ghost" disabled title="자체 보호: 대시보드 부팅 자동실행 설정은 터미널에서 제어하세요">
-              ⚡ 자동실행
-            </button>
           ` : (isRunning ? `
             <button class="btn btn-sm btn-secondary btn-action" data-action="restart" data-name="${svc.name}" title="서비스 재시작">
               🔄 재시작
@@ -259,9 +349,8 @@ function createServiceCardHTML(svc) {
   `;
 }
 
-function attachCardEvents() {
-  // Start / Stop / Restart actions
-  document.querySelectorAll(".btn-action").forEach(btn => {
+function attachServiceCardEvents() {
+  document.querySelectorAll("#section-systemd .btn-action").forEach(btn => {
     btn.addEventListener("click", async () => {
       const name = btn.dataset.name;
       const action = btn.dataset.action;
@@ -269,8 +358,7 @@ function attachCardEvents() {
     });
   });
 
-  // Toggle enable/disable
-  document.querySelectorAll(".btn-toggle-enable").forEach(btn => {
+  document.querySelectorAll("#section-systemd .btn-toggle-enable").forEach(btn => {
     btn.addEventListener("click", async () => {
       const name = btn.dataset.name;
       const isCurrentlyEnabled = btn.dataset.enabled === "true";
@@ -279,16 +367,14 @@ function attachCardEvents() {
     });
   });
 
-  // Open Log Modal
-  document.querySelectorAll(".btn-view-logs").forEach(btn => {
+  document.querySelectorAll("#section-systemd .btn-view-logs").forEach(btn => {
     btn.addEventListener("click", () => {
       const name = btn.dataset.name;
-      openLogModal(name);
+      openLogModal({ type: "systemd", id: name, name: name });
     });
   });
 
-  // Open Edit Unit Modal
-  document.querySelectorAll(".btn-edit-unit").forEach(btn => {
+  document.querySelectorAll("#section-systemd .btn-edit-unit").forEach(btn => {
     btn.addEventListener("click", () => {
       const name = btn.dataset.name;
       openEditModal(name);
@@ -296,7 +382,6 @@ function attachCardEvents() {
   });
 }
 
-// Service Action Handler
 async function controlService(name, action, btnEl) {
   if (btnEl) btnEl.disabled = true;
   showToast(`${name} ${action} 요청 중...`, "info");
@@ -315,33 +400,6 @@ async function controlService(name, action, btnEl) {
   }
 }
 
-// Open Logs Modal
-function openLogModal(name) {
-  activeLogService = name;
-  document.getElementById("log-modal-title").innerText = `실시간 로그: ${name}`;
-  document.getElementById("log-terminal").innerText = "로그를 불러오는 중입니다...";
-  openModal("modal-logs");
-  loadServiceLogs(name);
-}
-
-// Load Logs
-async function loadServiceLogs(name, silent = false) {
-  const lines = document.getElementById("log-lines").value;
-  try {
-    const res = await fetch(`/api/services/${name}/logs?lines=${lines}`);
-    if (!res.ok) throw new Error("로그를 가져올 수 없습니다.");
-    const data = await res.json();
-
-    const terminal = document.getElementById("log-terminal");
-    terminal.innerText = data.logs || "(로그 출력이 없습니다)";
-    // Scroll to bottom
-    terminal.scrollTop = terminal.scrollHeight;
-  } catch (err) {
-    if (!silent) showToast(err.message, "error");
-  }
-}
-
-// Open Edit Unit Modal
 async function openEditModal(name) {
   activeEditService = name;
   document.getElementById("edit-modal-title").innerText = `Unit 파일 편집: ${name}`;
@@ -360,7 +418,6 @@ async function openEditModal(name) {
   }
 }
 
-// Save Unit File
 async function handleSaveUnit() {
   if (!activeEditService) return;
   const content = document.getElementById("edit-unit-content").value;
@@ -388,117 +445,385 @@ async function handleSaveUnit() {
 }
 
 
-// Update New Service Template Preview
-async function updatePreview() {
-  const name = document.getElementById("svc-name").value || "my-service";
-  const desc = document.getElementById("svc-desc").value || "";
-  const exec = document.getElementById("svc-exec").value || "/path/to/executable";
-  const workdir = document.getElementById("svc-workdir").value || "";
-  const user = document.getElementById("svc-user").value || "ck21im";
-  const restart = document.getElementById("svc-restart").value || "always";
-  const envRaw = document.getElementById("svc-env").value || "";
-  const envs = envRaw.split(",").map(s => s.trim()).filter(Boolean);
+/* =========================================================================
+   2. Docker Containers Logic (Prometheus-Style Metrics & Control)
+   ========================================================================= */
+
+async function loadDockerContainers(silent = false) {
+  const btnRefresh = document.getElementById("btn-refresh");
+  if (!silent && currentTab === "docker") btnRefresh.classList.add("btn-loading");
 
   try {
-    const res = await fetch("/api/services/preview", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name,
-        description: desc,
-        exec_start: exec,
-        working_directory: workdir,
-        user,
-        restart,
-        environment: envs
-      })
-    });
-    if (res.ok) {
-      const data = await res.json();
-      document.getElementById("preview-content").innerText = data.content;
-    }
-  } catch (err) {
-    // Ignore preview error
-  }
-}
-
-// Create New Service
-async function handleCreateService() {
-  const isRawTab = document.getElementById("tab-raw").classList.contains("active");
-  const btn = document.getElementById("btn-submit-new-service");
-
-  let payload = {};
-
-  if (isRawTab) {
-    const name = document.getElementById("raw-svc-name").value.trim();
-    const content = document.getElementById("raw-content").value.trim();
-    const enableNow = document.getElementById("raw-enable-now").checked;
-
-    if (!name || !content) {
-      showToast("서비스 이름과 Unit 내용을 모두 입력하세요.", "error");
-      return;
-    }
-    payload = {
-      name,
-      exec_start: "raw",
-      raw_content: content,
-      enable_now: enableNow,
-      category: "Custom"
-    };
-  } else {
-    const name = document.getElementById("svc-name").value.trim();
-    const desc = document.getElementById("svc-desc").value.trim();
-    const exec = document.getElementById("svc-exec").value.trim();
-    const workdir = document.getElementById("svc-workdir").value.trim();
-    const user = document.getElementById("svc-user").value.trim();
-    const restart = document.getElementById("svc-restart").value;
-    const envRaw = document.getElementById("svc-env").value.trim();
-    const category = document.getElementById("svc-category").value.trim() || "Custom";
-    const enableNow = document.getElementById("svc-enable-now").checked;
-
-    if (!name || !exec) {
-      showToast("서비스 이름과 실행 명령어(ExecStart)는 필수입니다.", "error");
-      return;
-    }
-
-    const envs = envRaw ? envRaw.split(",").map(s => s.trim()).filter(Boolean) : [];
-
-    payload = {
-      name,
-      description: desc,
-      exec_start: exec,
-      working_directory: workdir,
-      user,
-      restart,
-      environment: envs,
-      category,
-      enable_now: enableNow
-    };
-  }
-
-  btn.disabled = true;
-  showToast("서비스 등록 중...", "info");
-
-  try {
-    const res = await fetch("/api/services", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
-    });
+    const res = await fetch("/api/docker/containers");
+    if (!res.ok) throw new Error("도커 컨테이너 목록을 불러오지 못했습니다.");
     const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || "서비스 등록 실패");
 
-    showToast("새 서비스가 성공적으로 등록되었습니다!", "success");
-    closeModal("modal-new-service");
-    loadServices();
+    allContainers = data.containers || [];
+    updateDockerBanner(data.is_live, data.message);
+    updateDockerKPIs(data.stats || {});
+    document.getElementById("badge-docker-count").innerText = allContainers.length;
+    renderDockerContainers();
   } catch (err) {
-    showToast(`등록 실패: ${err.message}`, "error");
+    if (!silent && currentTab === "docker") showToast(err.message, "error");
   } finally {
-    btn.disabled = false;
+    btnRefresh.classList.remove("btn-loading");
   }
 }
 
-// Modal Helpers
+function updateDockerBanner(isLive, message) {
+  const banner = document.getElementById("docker-status-banner");
+  const icon = document.getElementById("docker-status-icon");
+  const body = document.getElementById("docker-status-body");
+
+  banner.className = "alert-banner";
+  if (isLive) {
+    banner.classList.add("banner-live");
+    icon.innerText = "🟢";
+    body.innerHTML = `<strong>Docker 엔진 실시간 연결됨:</strong> 컨테이너 실시간 메트릭(CPU, RAM, Net, IO) 수집 및 제어 활성 &bull; <code>/metrics</code> Prometheus 스크랩 대기 중`;
+  } else {
+    banner.classList.add("banner-simulated");
+    icon.innerText = "ℹ️";
+    body.innerHTML = `<strong>안내 (시뮬레이션 모드):</strong> ${escapeHTML(message)} <br><span style="font-size:0.75rem; color:#475569;">실제 도커 데몬 구동 시 자동으로 실시간 메트릭으로 전환됩니다. 아래에서 시작/중지/로그/상세조회 기능을 테스트해 보실 수 있습니다.</span>`;
+  }
+}
+
+function updateDockerKPIs(stats) {
+  document.getElementById("docker-kpi-total").innerText = stats.total || 0;
+  document.getElementById("docker-kpi-running").innerText = stats.running || 0;
+  document.getElementById("docker-kpi-stopped").innerText = stats.stopped || 0;
+  document.getElementById("docker-kpi-paused").innerText = stats.paused || 0;
+  document.getElementById("docker-kpi-cpu").innerText = `${stats.total_cpu || 0.0}%`;
+  document.getElementById("docker-kpi-mem").innerText = stats.total_mem_str || "0 B";
+}
+
+function renderDockerContainers() {
+  const grid = document.getElementById("docker-grid");
+  const emptyState = document.getElementById("docker-empty-state");
+
+  let filtered = allContainers.filter(c => {
+    if (currentDockerSearch) {
+      const matchName = c.name.toLowerCase().includes(currentDockerSearch);
+      const matchImg = c.image.toLowerCase().includes(currentDockerSearch);
+      const matchPorts = (c.ports || []).some(p => p.display.toLowerCase().includes(currentDockerSearch));
+      if (!matchName && !matchImg && !matchPorts) return false;
+    }
+
+    if (currentDockerFilter === "running") return c.state === "running";
+    if (currentDockerFilter === "stopped") return c.state === "exited" || c.state === "stopped";
+    if (currentDockerFilter === "paused") return c.state === "paused";
+    return true;
+  });
+
+  if (filtered.length === 0) {
+    grid.innerHTML = "";
+    emptyState.style.display = "block";
+    return;
+  }
+
+  emptyState.style.display = "none";
+  grid.innerHTML = filtered.map(c => createDockerCardHTML(c)).join("");
+  attachDockerCardEvents();
+}
+
+function createDockerCardHTML(c) {
+  const isRunning = c.state === "running";
+  const isPaused = c.state === "paused";
+  const cardClass = isRunning ? "running" : (isPaused ? "stopped" : "stopped");
+
+  let statusBadge = "";
+  if (isRunning) {
+    statusBadge = `<span class="status-badge active"><span class="status-pulse"></span> Running</span>`;
+  } else if (isPaused) {
+    statusBadge = `<span class="status-badge paused">⏸️ Paused</span>`;
+  } else {
+    statusBadge = `<span class="status-badge inactive">⚪ Exited</span>`;
+  }
+
+  const m = c.metrics || {};
+  const cpuPct = m.cpu_percent || 0.0;
+  const cpuBarColor = cpuPct > 80 ? "danger" : (cpuPct > 50 ? "warning" : "success");
+
+  const memPct = m.memory_percent || 0.0;
+  const memBarColor = memPct > 85 ? "danger" : (memPct > 60 ? "warning" : "primary");
+  const memUsedStr = m.memory_used_str || "0 B";
+  const memLimitStr = m.memory_limit_str || "0 B";
+
+  const netRxStr = m.network_rx_str || "0 B";
+  const netTxStr = m.network_tx_str || "0 B";
+
+  const blkReadStr = m.block_read_str || "0 B";
+  const blkWriteStr = m.block_write_str || "0 B";
+
+  const portChips = (c.ports || []).map(p => `<span class="port-chip">${escapeHTML(p.display)}</span>`).join("");
+
+  return `
+    <div class="service-card ${cardClass}" data-container-id="${c.id}">
+      <div class="card-header">
+        <div class="service-title-area">
+          <div class="service-name">
+            <span>🐳 ${escapeHTML(c.name)}</span>
+            <span class="container-short-id">${c.short_id}</span>
+            <span class="image-tag" title="${escapeHTML(c.image)}">📦 ${escapeHTML(c.image)}</span>
+          </div>
+          <div class="service-desc font-mono" style="font-size:0.75rem;">${escapeHTML(c.command || "")}</div>
+        </div>
+        ${statusBadge}
+      </div>
+
+      <!-- Prometheus-Style Real-Time Metric Gauges -->
+      <div class="card-metrics" style="grid-template-columns: repeat(2, 1fr);">
+        <!-- CPU Gauge -->
+        <div class="metric-gauge">
+          <div class="gauge-row">
+            <span class="gauge-label">⚡ CPU 사용률</span>
+            <span class="gauge-val">${cpuPct.toFixed(1)}%</span>
+          </div>
+          <div class="gauge-bar-track">
+            <div class="gauge-bar-fill ${cpuBarColor}" style="width: ${Math.min(cpuPct, 100)}%;"></div>
+          </div>
+        </div>
+
+        <!-- Memory Gauge -->
+        <div class="metric-gauge">
+          <div class="gauge-row">
+            <span class="gauge-label">🧠 메모리 (${memPct.toFixed(1)}%)</span>
+            <span class="gauge-val">${memUsedStr} / ${memLimitStr}</span>
+          </div>
+          <div class="gauge-bar-track">
+            <div class="gauge-bar-fill ${memBarColor}" style="width: ${Math.min(memPct, 100)}%;"></div>
+          </div>
+        </div>
+
+        <!-- Network I/O -->
+        <div class="metric-item">
+          <span class="metric-label">🌐 네트워크 I/O</span>
+          <span class="metric-val font-mono" style="font-size:0.75rem;">↓ ${netRxStr} &bull; ↑ ${netTxStr}</span>
+        </div>
+
+        <!-- Block I/O -->
+        <div class="metric-item">
+          <span class="metric-label">💾 디스크 I/O</span>
+          <span class="metric-val font-mono" style="font-size:0.75rem;">R ${blkReadStr} &bull; W ${blkWriteStr}</span>
+        </div>
+
+        <!-- Status & Uptime -->
+        <div class="metric-item">
+          <span class="metric-label">상태 / 가동시간</span>
+          <span class="metric-val" style="font-size:0.75rem;">${escapeHTML(c.status || "-")}</span>
+        </div>
+
+        <!-- Port Bindings -->
+        <div class="metric-item">
+          <span class="metric-label">포트 매핑</span>
+          <div class="ports-wrap">${portChips || '<span style="color:var(--text-muted);font-size:0.72rem;">없음</span>'}</div>
+        </div>
+      </div>
+
+      <div class="card-actions">
+        <div class="action-group-left">
+          ${isRunning ? `
+            <button class="btn btn-sm btn-secondary btn-docker-action" data-action="restart" data-id="${c.id}" title="컨테이너 재시작">
+              🔄 재시작
+            </button>
+            <button class="btn btn-sm btn-secondary btn-docker-action" data-action="stop" data-id="${c.id}" title="컨테이너 중지">
+              ⏹️ 중지
+            </button>
+            <button class="btn btn-sm btn-ghost btn-docker-action" data-action="pause" data-id="${c.id}" title="컨테이너 일시중지">
+              ⏸️ 일시중지
+            </button>
+          ` : (isPaused ? `
+            <button class="btn btn-sm btn-primary btn-docker-action" data-action="unpause" data-id="${c.id}" title="컨테이너 재개">
+              ▶️ 재개
+            </button>
+            <button class="btn btn-sm btn-secondary btn-docker-action" data-action="stop" data-id="${c.id}" title="컨테이너 중지">
+              ⏹️ 중지
+            </button>
+          ` : `
+            <button class="btn btn-sm btn-primary btn-docker-action" data-action="start" data-id="${c.id}" title="컨테이너 시작">
+              ▶️ 시작
+            </button>
+          `)}
+        </div>
+        <div class="action-group-right">
+          <button class="btn btn-sm btn-secondary btn-docker-logs" data-id="${c.id}" data-name="${c.name}" title="실시간 Docker 로그 보기">
+            📜 로그
+          </button>
+          <button class="btn btn-sm btn-secondary btn-docker-inspect" data-id="${c.id}" data-name="${c.name}" title="컨테이너 세부정보 (Inspect)">
+            🔍 상세
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function attachDockerCardEvents() {
+  document.querySelectorAll("#section-docker .btn-docker-action").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.id;
+      const action = btn.dataset.action;
+      await controlDockerContainer(id, action, btn);
+    });
+  });
+
+  document.querySelectorAll("#section-docker .btn-docker-logs").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.id;
+      const name = btn.dataset.name;
+      openLogModal({ type: "docker", id: id, name: name });
+    });
+  });
+
+  document.querySelectorAll("#section-docker .btn-docker-inspect").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.id;
+      const name = btn.dataset.name;
+      openDockerInspectModal(id, name);
+    });
+  });
+}
+
+async function controlDockerContainer(id, action, btnEl) {
+  if (btnEl) btnEl.disabled = true;
+  showToast(`컨테이너 ${action} 요청 중...`, "info");
+
+  try {
+    const res = await fetch(`/api/docker/containers/${id}/${action}`, { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "작업에 실패했습니다.");
+
+    showToast(data.message || `컨테이너 ${action} 완료`, "success");
+    await loadDockerContainers(true);
+  } catch (err) {
+    showToast(`오류: ${err.message}`, "error");
+  } finally {
+    if (btnEl) btnEl.disabled = false;
+  }
+}
+
+async function openDockerInspectModal(id, name) {
+  document.getElementById("inspect-modal-title").innerText = `컨테이너 상세 정보: ${name} (${id.slice(0, 12)})`;
+  const body = document.getElementById("inspect-modal-body");
+  body.innerHTML = "<p>정보를 불러오는 중입니다...</p>";
+  openModal("modal-docker-inspect");
+
+  try {
+    const res = await fetch(`/api/docker/containers/${id}`);
+    if (!res.ok) throw new Error("컨테이너 정보를 불러오지 못했습니다.");
+    const data = await res.json();
+    const info = data.inspect || {};
+
+    const state = info.State || {};
+    const config = info.Config || {};
+    const net = info.NetworkSettings || {};
+    const mounts = info.Mounts || [];
+    const envs = config.Env || [];
+
+    body.innerHTML = `
+      <div class="inspect-section">
+        <div class="inspect-section-title">기본 정보 (General)</div>
+        <table class="inspect-table">
+          <tr><th>컨테이너 ID</th><td class="font-mono">${info.Id || id}</td></tr>
+          <tr><th>컨테이너 이름</th><td>${info.Name || name}</td></tr>
+          <tr><th>생성 시각</th><td>${info.Created || "-"}</td></tr>
+          <tr><th>이미지</th><td class="font-mono">${config.Image || "-"}</td></tr>
+          <tr><th>실행 상태</th><td><strong>${state.Status || "-"}</strong> (PID: ${state.Pid || "-"})</td></tr>
+          <tr><th>실행 커맨드</th><td class="font-mono">${(config.Cmd || []).join(" ") || "-"}</td></tr>
+          <tr><th>작업 디렉토리</th><td class="font-mono">${config.WorkingDir || "/"}</td></tr>
+        </table>
+      </div>
+
+      <div class="inspect-section">
+        <div class="inspect-section-title">네트워크 설정 (Network)</div>
+        <table class="inspect-table">
+          <tr><th>IP 주소</th><td class="font-mono">${net.IPAddress || "Host / None"}</td></tr>
+          <tr><th>게이트웨이</th><td class="font-mono">${net.Gateway || "-"}</td></tr>
+          <tr><th>네트워크 모드</th><td>${info.HostConfig?.NetworkMode || "bridge"}</td></tr>
+        </table>
+      </div>
+
+      <div class="inspect-section">
+        <div class="inspect-section-title">볼륨 및 마운트 (Mounts: ${mounts.length}개)</div>
+        ${mounts.length > 0 ? `
+          <table class="inspect-table">
+            <thead>
+              <tr><th>유형</th><th>호스트 소스</th><th>컨테이너 경로</th><th>모드</th></tr>
+            </thead>
+            <tbody>
+              ${mounts.map(m => `
+                <tr>
+                  <td>${m.Type}</td>
+                  <td class="font-mono">${m.Source}</td>
+                  <td class="font-mono">${m.Destination}</td>
+                  <td>${m.Mode || (m.RW ? "rw" : "ro")}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        ` : `<p style="font-size:0.8rem; color:var(--text-muted);">연결된 볼륨 또는 바인드 마운트가 없습니다.</p>`}
+      </div>
+
+      <div class="inspect-section">
+        <div class="inspect-section-title">환경 변수 (Environment Variables: ${envs.length}개)</div>
+        <div class="env-container">
+          ${envs.length > 0 ? envs.map(e => {
+            const eqIdx = e.indexOf("=");
+            if (eqIdx !== -1) {
+              const k = e.slice(0, eqIdx);
+              const v = e.slice(eqIdx + 1);
+              return `<div class="env-line"><span class="env-key">${escapeHTML(k)}</span>=${escapeHTML(v)}</div>`;
+            }
+            return `<div class="env-line">${escapeHTML(e)}</div>`;
+          }).join("") : `<div class="env-line">설정된 환경변수가 없습니다.</div>`}
+        </div>
+      </div>
+    `;
+  } catch (err) {
+    body.innerHTML = `<p style="color:var(--danger);">오류: ${escapeHTML(err.message)}</p>`;
+  }
+}
+
+
+/* =========================================================================
+   3. Unified Log Viewer (systemd & Docker)
+   ========================================================================= */
+
+function openLogModal(target) {
+  activeLogTarget = target;
+  const isDocker = target.type === "docker";
+  const title = isDocker ? `Docker 실시간 로그: ${target.name}` : `systemd 실시간 로그: ${target.name}`;
+  const hint = isDocker ? `docker logs --tail <lines> ${target.id.slice(0, 12)}` : `journalctl -u ${target.name} --no-pager`;
+
+  document.getElementById("log-modal-title").innerText = title;
+  document.getElementById("log-modal-hint").innerText = hint;
+  document.getElementById("log-terminal").innerText = "로그를 불러오는 중입니다...";
+  openModal("modal-logs");
+  loadTargetLogs(target);
+}
+
+async function loadTargetLogs(target, silent = false) {
+  const lines = document.getElementById("log-lines").value;
+  const isDocker = target.type === "docker";
+  const url = isDocker ? `/api/docker/containers/${target.id}/logs?lines=${lines}` : `/api/services/${target.name}/logs?lines=${lines}`;
+
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error("로그를 가져올 수 없습니다.");
+    const data = await res.json();
+
+    const terminal = document.getElementById("log-terminal");
+    terminal.innerText = data.logs || "(출력된 로그가 없습니다)";
+    terminal.scrollTop = terminal.scrollHeight;
+  } catch (err) {
+    if (!silent) showToast(err.message, "error");
+  }
+}
+
+
+/* =========================================================================
+   4. Modal & Toast Utilities
+   ========================================================================= */
+
 function openModal(id) {
   const modal = document.getElementById(id);
   if (modal) modal.classList.add("show");
@@ -514,7 +839,6 @@ function closeModal(id) {
   }
 }
 
-// Toast Helper
 function showToast(message, type = "info") {
   const container = document.getElementById("toast-container");
   const toast = document.createElement("div");
@@ -531,7 +855,6 @@ function showToast(message, type = "info") {
   }, 4000);
 }
 
-// Date helper
 function formatDate(dateStr) {
   try {
     const d = new Date(dateStr);
@@ -551,12 +874,4 @@ function escapeHTML(str) {
     "'": '&#39;',
     '"': '&quot;'
   }[tag] || tag));
-}
-
-function debounce(func, wait) {
-  let timeout;
-  return function(...args) {
-    clearTimeout(timeout);
-    timeout = setTimeout(() => func.apply(this, args), wait);
-  };
 }

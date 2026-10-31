@@ -893,3 +893,285 @@ body {
   from { opacity: 0; transform: translateY(10px); }
   to { opacity: 1; transform: translateY(0); }
 }
+
+/* ========================================================
+   Docker Integration & Tab Switcher Styles
+   ======================================================== */
+
+.nav-left {
+  display: flex;
+  align-items: center;
+  gap: 2rem;
+}
+
+.nav-tabs {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  background: var(--bg-alt);
+  padding: 0.25rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+}
+
+.nav-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.4rem 0.85rem;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  font-weight: 600;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.nav-tab:hover {
+  color: var(--text-main);
+  background: rgba(0, 0, 0, 0.04);
+}
+
+.nav-tab.active {
+  background: #ffffff;
+  color: var(--primary);
+  box-shadow: var(--shadow-sm);
+}
+
+.nav-tab .tab-badge {
+  background: var(--border);
+  color: var(--text-muted);
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 0.1rem 0.45rem;
+  border-radius: 9999px;
+}
+
+.nav-tab.active .tab-badge {
+  background: var(--primary-light);
+  color: var(--primary);
+}
+
+/* Prometheus Exporter Badge */
+.badge-prom {
+  background: #fff7ed;
+  color: #c2410c;
+  border: 1px solid #ffedd5;
+  text-decoration: none;
+  transition: all 0.15s ease;
+}
+
+.badge-prom:hover {
+  background: #ffedd5;
+  color: #9a3412;
+}
+
+.indicator.orange {
+  background-color: #ea580c;
+  box-shadow: 0 0 6px rgba(234, 88, 12, 0.5);
+}
+
+/* Tab Sections */
+.tab-section {
+  display: none;
+}
+
+.tab-section.active {
+  display: block;
+}
+
+/* Docker Status Banner */
+#docker-status-banner.banner-live {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #065f46;
+}
+
+#docker-status-banner.banner-simulated {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  color: #1e40af;
+}
+
+#docker-status-banner.banner-error {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #991b1b;
+}
+
+/* Docker KPI 6-Grid */
+.kpi-grid.docker-kpis {
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+}
+
+/* Docker Container Card Customizations */
+.container-short-id {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  background: #f1f5f9;
+  color: #475569;
+  padding: 0.1rem 0.35rem;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+}
+
+.image-tag {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  background: #eff6ff;
+  color: #1d4ed8;
+  padding: 0.1rem 0.45rem;
+  border-radius: 4px;
+  border: 1px solid #bfdbfe;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ports-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  align-items: center;
+}
+
+.port-chip {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  background: #f8fafc;
+  color: #334155;
+  border: 1px solid #cbd5e1;
+  padding: 0.05rem 0.35rem;
+  border-radius: 3px;
+}
+
+/* Prometheus Real-Time Gauges in Container Cards */
+.metric-gauge {
+  grid-column: span 2;
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.5rem 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.gauge-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.75rem;
+}
+
+.gauge-label {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.gauge-val {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.gauge-bar-track {
+  width: 100%;
+  height: 6px;
+  background: #e2e8f0;
+  border-radius: 9999px;
+  overflow: hidden;
+}
+
+.gauge-bar-fill {
+  height: 100%;
+  border-radius: 9999px;
+  transition: width 0.4s ease, background-color 0.3s ease;
+  background-color: var(--primary);
+}
+
+.gauge-bar-fill.success {
+  background-color: var(--success);
+}
+
+.gauge-bar-fill.warning {
+  background-color: var(--warning);
+}
+
+.gauge-bar-fill.danger {
+  background-color: var(--danger);
+}
+
+/* Status Paused Badge */
+.status-badge.paused {
+  background: #fef3c7;
+  color: #b45309;
+  border: 1px solid #fde68a;
+}
+
+/* Toolbar extra alignment */
+.toolbar-extra {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+}
+
+/* Inspect Modal Details */
+.inspect-section {
+  margin-bottom: 1.25rem;
+}
+
+.inspect-section-title {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: #475569;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 0.4rem;
+  padding-bottom: 0.25rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.inspect-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.825rem;
+}
+
+.inspect-table th,
+.inspect-table td {
+  padding: 0.45rem 0.75rem;
+  border: 1px solid var(--border);
+  text-align: left;
+}
+
+.inspect-table th {
+  background: #f8fafc;
+  color: #475569;
+  font-weight: 600;
+  width: 25%;
+}
+
+.env-container {
+  max-height: 180px;
+  overflow-y: auto;
+  background: #0f172a;
+  color: #38bdf8;
+  padding: 0.75rem;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  line-height: 1.6;
+}
+
+.env-line {
+  word-break: break-all;
+}
+
+.env-line span.env-key {
+  color: #a5b4fc;
+  font-weight: 600;
+}

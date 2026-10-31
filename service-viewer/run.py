@@ -2,9 +2,10 @@ import os
 import sys
 import pwd
 
-# If running under sudo, automatically inherit the original user's site-packages (e.g. fastapi, uvicorn)
+# If running under sudo or standard user, automatically inherit site-packages (e.g. fastapi, uvicorn)
 sudo_user = os.environ.get("SUDO_USER")
-candidate_users = [sudo_user] if sudo_user else ["ck21im"]
+cur_user = os.environ.get("USER")
+candidate_users = [u for u in [sudo_user, cur_user, "ck21im", "asarabi"] if u]
 
 for u in candidate_users:
     try:
