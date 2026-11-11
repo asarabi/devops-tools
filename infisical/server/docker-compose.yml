@@ -1,0 +1,77 @@
+services:
+  # 1. PostgreSQL Database
+  db:
+    image: postgres:15-alpine
+    container_name: infisical-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DB_USER:-infisical}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-infisical_secure_password}
+      POSTGRES_DB: ${DB_NAME:-infisical}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-infisical} -d ${DB_NAME:-infisical}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - infisical-net
+
+  # 2. Redis Cache & Queue
+  redis:
+    image: redis:7-alpine
+    container_name: infisical-redis
+    restart: unless-stopped
+    command: redis-server --save 60 1 --loglevel warning
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - infisical-net
+
+  # 3. Infisical Standalone Core (Backend + Frontend)
+  infisical:
+    image: infisical/infisical:latest
+    container_name: infisical-core
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "${INFISICAL_PORT:-8080}:8080"
+    environment:
+      NODE_ENV: ${NODE_ENV:-production}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY}
+      AUTH_SECRET: ${AUTH_SECRET}
+      DB_CONNECTION_URI: ${DB_CONNECTION_URI:-postgresql://${DB_USER:-infisical}:${DB_PASSWORD:-infisical_secure_password}@db:5432/${DB_NAME:-infisical}}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      SITE_URL: ${SITE_URL:-http://localhost:8080}
+      TELEMETRY_ENABLED: ${TELEMETRY_ENABLED:-false}
+      SIGN_UP_ALLOWED: ${SIGN_UP_ALLOWED:-true}
+      INVITE_ONLY_SIGNUP: ${INVITE_ONLY_SIGNUP:-false}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8080/api/status || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - infisical-net
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+
+networks:
+  infisical-net:
+    driver: bridge
+

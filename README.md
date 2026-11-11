@@ -11,6 +11,7 @@ DevOps 자동화 및 형상 관리 운영을 위한 통합 도구 모음입니�
 | **[repo-manager](./repo-manager)** | 레포지토리 및 브랜치 마이그레이션/동기화(Branch Sync) 웹 대시보드 | Python (FastAPI), HTML/CSS/JS, SQLite | [상세 가이드](./repo-manager/README.md) |
 | **[service-viewer](./service-viewer)** | 내가 등록한 systemd 커스텀 서비스 및 Docker 컨테이너 통합 관리 대시보드 | Python (FastAPI), HTML/CSS/JS, systemd, Docker | [상세 가이드](./service-viewer/README.md) |
 | **[jenkins](./jenkins)** | 버전 고정 및 보안 검증 플러그인 기반 재현 가능한 Jenkins CI/CD 환경 | Docker, Jenkins LTS, Docker Compose | [상세 가이드](./jenkins/README.md) |
+| **[infisical](./infisical)** | 중앙 집중식 시크릿 매니저 및 CI/CD 런타임 무디스크(Zero-Disk) 주입 도구 | Docker Compose, Infisical, Bash, Python (`uv`) | [상세 가이드](./infisical/README.md) |
 
 ---
 
@@ -69,6 +70,23 @@ LTS 버전 및 의존성이 해결된 플러그인 버전을 고정하여 안전
 - **주요 특징**:
   - 보안 취약 플러그인(`ssh`, `ghprb`, `extended-choice-parameter` 등)을 안전한 최신 대안(`ssh-steps`, `github-branch-source`, `uno-choice`)으로 교체
   - 데이터 영구 보존 (`~/jenkins_backup`)
+
+---
+
+## 4. Infisical (Centralized Secret Management & Injection)
+
+Gerrit(HTTP Password) 및 GitHub(PAT) 등의 민감한 시크릿을 `.env`에 하드코딩하지 않고, Infisical 중앙 서버에서 Machine Identity(Universal Auth) 기반으로 런타임에 메모리로 주입하여 안전하게 빌드 및 자동화를 수행합니다.
+
+- **서버 초기화 및 기동**:
+  ```bash
+  cd infisical/server
+  ./init.sh
+  ```
+  - Infisical 웹 대시보드: `http://localhost:8080`
+- **클라이언트 연동 도구 (`infisical/client`)**:
+  - `setup-git-auth.sh`: `~/.netrc` 파일 동적 생성 및 무인증 Git (`clone/fetch/push`) 자동화 (chmod 600)
+  - `run-with-secrets.sh`: Zero-Disk 프로세스 메모리 시크릿 주입 래퍼 (`infisical run -- <cmd>`)
+  - `secret_manager.py`: Python SDK 및 로컬 Fallback 지원 시크릿 조회 헬퍼 모듈 (`uv` 호환)
 
 ---
 

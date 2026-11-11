@@ -1,0 +1,15 @@
+[project]
+name = "infisical-client-tools"
+version = "0.1.0"
+description = "Infisical client integration tools and secret manager helper"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "infisical-python>=2.0.0",
+    "python-dotenv>=1.0.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
