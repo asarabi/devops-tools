@@ -2,6 +2,15 @@ import os
 import sys
 import pwd
 
+# Check local venv site-packages if present
+venv_site = os.path.join(os.path.dirname(os.path.abspath(__file__)), "venv", "lib", f"python{sys.version_info.major}.{sys.version_info.minor}", "site-packages")
+if os.path.exists(venv_site):
+    if venv_site not in sys.path:
+        sys.path.insert(0, venv_site)
+    cur_pypath = os.environ.get("PYTHONPATH", "")
+    if venv_site not in cur_pypath:
+        os.environ["PYTHONPATH"] = f"{venv_site}:{cur_pypath}" if cur_pypath else venv_site
+
 # If running under sudo or standard user, automatically inherit site-packages (e.g. fastapi, uvicorn)
 sudo_user = os.environ.get("SUDO_USER")
 cur_user = os.environ.get("USER")

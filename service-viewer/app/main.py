@@ -27,7 +27,11 @@ app.include_router(docker_router)
 @app.get("/")
 def index(request: Request):
     is_root = os.geteuid() == 0
-    return templates.TemplateResponse("index.html", {"request": request, "is_root": is_root})
+    return templates.TemplateResponse(
+        request=request,
+        name="index.html",
+        context={"is_root": is_root},
+    )
 
 
 @app.get("/health")
