@@ -1,50 +1,59 @@
+"""Entrypoint for Service Viewer web dashboard."""
+
 import os
-import sys
 import pwd
+import sys
+from pathlib import Path
 
-# Check local venv site-packages if present
-venv_site = os.path.join(os.path.dirname(os.path.abspath(__file__)), "venv", "lib", f"python{sys.version_info.major}.{sys.version_info.minor}", "site-packages")
-if os.path.exists(venv_site):
-    if venv_site not in sys.path:
-        sys.path.insert(0, venv_site)
-    cur_pypath = os.environ.get("PYTHONPATH", "")
-    if venv_site not in cur_pypath:
-        os.environ["PYTHONPATH"] = f"{venv_site}:{cur_pypath}" if cur_pypath else venv_site
+PROJECT_DIR = Path(__file__).resolve().parent
+PY_VER = f"python{sys.version_info.major}.{sys.version_info.minor}"
 
-# If running under sudo or standard user, automatically inherit site-packages (e.g. fastapi, uvicorn)
+# Prefer local virtualenv site-packages if present
+venv_site = PROJECT_DIR / "venv" / "lib" / PY_VER / "site-packages"
+if venv_site.exists():
+    venv_str = str(venv_site)
+    if venv_str not in sys.path:
+        sys.path.insert(0, venv_str)
+
+# Inherit invoking user's --user site-packages when launched via sudo
 sudo_user = os.environ.get("SUDO_USER")
-cur_user = os.environ.get("USER")
-candidate_users = [u for u in [sudo_user, cur_user, "ck21im", "asarabi"] if u]
-
-for u in candidate_users:
+if sudo_user:
     try:
-        u_home = pwd.getpwnam(u).pw_dir
-        py_ver = f"python{sys.version_info.major}.{sys.version_info.minor}"
-        user_site = os.path.join(u_home, ".local", "lib", py_ver, "site-packages")
-        if os.path.exists(user_site):
-            if user_site not in sys.path:
-                sys.path.insert(0, user_site)
-            # Propagate to uvicorn reloader subprocesses
-            cur_pypath = os.environ.get("PYTHONPATH", "")
-            if user_site not in cur_pypath:
-                os.environ["PYTHONPATH"] = f"{user_site}:{cur_pypath}" if cur_pypath else user_site
-    except Exception:
+        user_site = Path(pwd.getpwnam(sudo_user).pw_dir) / ".local" / "lib" / PY_VER / "site-packages"
+        if user_site.exists() and str(user_site) not in sys.path:
+            sys.path.insert(0, str(user_site))
+    except KeyError:
         pass
 
-import uvicorn
+import uvicorn  # noqa: E402
+
+from app.core.config import (  # noqa: E402
+    get_current_user,
+    get_host,
+    get_port,
+    is_docker_only,
+    is_reload_enabled,
+)
 
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 8082))
-    host = os.environ.get("HOST", "0.0.0.0")
+    host = get_host()
+    port = get_port()
+    reload_enabled = is_reload_enabled()
+    docker_only = is_docker_only()
     is_root = os.geteuid() == 0
+    current_user = get_current_user()
 
-    print(f"\n==================================================")
-    print(f"🚀 Service Viewer 시작: http://localhost:{port}")
-    if is_root:
-        print(f"🔒 실행 권한: ROOT (모든 systemd 생성/제어/재시작 가능)")
+    print("\n==================================================")
+    print(f"🚀 Service Viewer 시작: http://{host}:{port}")
+    if docker_only:
+        print("🐳 실행 모드: DOCKER_ONLY (컨테이너 전용 대시보드)")
+    elif is_root:
+        print("🔒 실행 권한: ROOT (systemd 제어 및 Unit 파일 수정 가능)")
     else:
-        print(f"👤 실행 권한: USER (ck21im) - 상태/로그 조회 가능")
-        print(f"   (서비스 시작/중지/생성 시 sudo 권한 또는 sudoers 설정이 필요할 수 있습니다)")
-    print(f"==================================================\n")
+        print(f"👤 실행 권한: USER ({current_user}) - 상태/로그 조회 가능")
+        print("   (시스템 서비스 제어 시 sudo 실행 또는 passwordless sudoers 필요)")
+    if reload_enabled:
+        print("♻️  개발 모드: Uvicorn auto-reload 활성")
+    print("==================================================\n")
 
-    uvicorn.run("app.main:app", host=host, port=port, reload=True)
+    uvicorn.run("app.main:app", host=host, port=port, reload=reload_enabled)

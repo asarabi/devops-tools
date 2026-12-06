@@ -2,26 +2,24 @@ FROM python:3.12-slim
 
 WORKDIR /app
 
-# Install curl for container healthcheck
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
-    && rm -rf /var/lib/apt/lists/*
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    HOST=0.0.0.0 \
+    PORT=8082 \
+    RELOAD=false \
+    DOCKER_ONLY=true
 
-# Install python dependencies
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy application code
-COPY . /app
+COPY app ./app
+COPY run.py .
 
-ENV HOST=0.0.0.0
-ENV PORT=8082
-ENV DOCKER_ONLY=true
-ENV PYTHONUNBUFFERED=1
+RUN mkdir -p /app/data
 
 EXPOSE 8082
 
 HEALTHCHECK --interval=20s --timeout=3s --retries=3 \
-    CMD curl -f http://localhost:8082/health || exit 1
+    CMD python3 -c "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\"PORT\", \"8082\")}/health', timeout=2)" || exit 1
 
 CMD ["python3", "run.py"]

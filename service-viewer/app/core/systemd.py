@@ -1,66 +1,172 @@
-import os
-import json
-import subprocess
-import shutil
-from datetime import datetime, timezone
-from pathlib import Path
-from typing import List, Dict, Optional, Tuple
+"""systemd custom service discovery, inspection, lifecycle control, and unit file management."""
 
-DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data"
-DATA_DIR.mkdir(parents=True, exist_ok=True)
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import threading
+from typing import Any, Dict, List, Optional, Tuple
+
+from .config import DATA_DIR, SELF_SERVICE_NAMES
+from .formatting import MAX_VALID_BYTES, format_bytes as _shared_format_bytes
+
 TRACKED_FILE = DATA_DIR / "tracked_services.json"
 SYSTEMD_SYSTEM_DIR = Path("/etc/systemd/system")
 SYSTEMD_USER_DIR = Path.home() / ".config" / "systemd" / "user"
 
+SERVICE_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9@_.:-]{0,200}$")
+ALLOWED_ACTIONS = frozenset({"start", "stop", "restart", "enable", "disable", "reload"})
+ALLOWED_RESTART_POLICIES = frozenset(
+    {"no", "on-success", "on-failure", "on-abnormal", "on-watchdog", "on-abort", "always"}
+)
 
-def run_cmd(args: List[str]) -> Tuple[int, str, str]:
-    """Execute command safely and return (returncode, stdout, stderr)"""
+_tracked_lock = threading.Lock()
+
+
+def format_bytes(size: int) -> str:
+    """Format memory bytes for systemd display (returns '-' for zero/sentinel values)."""
+    return _shared_format_bytes(size, zero_label="-")
+
+
+def normalize_service_name(service_name: str) -> str:
+    """Validate and normalize a systemd `.service` unit name against path/flag injection."""
+    name = (service_name or "").strip()
+    if not name:
+        raise ValueError("서비스 이름이 비어 있습니다.")
+    if not name.endswith(".service"):
+        name = f"{name}.service"
+    if not SERVICE_NAME_RE.match(name) or ".." in name or "/" in name or "\\" in name:
+        raise ValueError(f"유효하지 않은 systemd 서비스 이름입니다: {service_name!r}")
+    return name
+
+
+def is_self_service(service_name: str, pid: int = 0) -> bool:
+    """Return True if the target unit is this Service Viewer daemon itself."""
+    if service_name in SELF_SERVICE_NAMES:
+        return True
+    if pid > 0 and pid in (os.getpid(), os.getppid()):
+        return True
+    return False
+
+
+def _sanitize_directive_value(field_name: str, value: str) -> str:
+    """Prevent systemd directive injection via embedded CR/LF characters."""
+    if "\n" in value or "\r" in value:
+        raise ValueError(f"'{field_name}' 필드에 줄바꿈 문자를 포함할 수 없습니다.")
+    return value.strip()
+
+
+def run_cmd(args: List[str], timeout: int = 15) -> Tuple[int, str, str]:
+    """Execute a subprocess safely without shell interpolation."""
     try:
         proc = subprocess.run(
             args,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            timeout=15,
+            timeout=timeout,
         )
         return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
     except subprocess.TimeoutExpired:
-        return 124, "", "Command timed out after 15s"
+        return 124, "", f"Command timed out after {timeout}s"
+    except FileNotFoundError as e:
+        return 127, "", f"명령어를 찾을 수 없습니다: {e.filename or args[0]}"
     except Exception as e:
         return 1, "", str(e)
 
 
-def load_tracked_services() -> List[Dict]:
-    if not TRACKED_FILE.exists():
-        return []
-    try:
-        with open(TRACKED_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return []
+def _needs_sudo(error_msg: str) -> bool:
+    lower = error_msg.lower()
+    return (
+        "interactive authentication" in lower
+        or "access denied" in lower
+        or "permission denied" in lower
+    )
 
 
-def save_tracked_services(services: List[Dict]):
-    with open(TRACKED_FILE, "w", encoding="utf-8") as f:
-        json.dump(services, f, indent=2, ensure_ascii=False)
+def _run_systemctl(
+    sub_args: List[str],
+    scope: str = "system",
+    allow_sudo: bool = False,
+) -> Tuple[int, str, str, bool]:
+    """Run systemctl with optional `--user` scope and non-interactive `sudo -n` fallback."""
+    base_cmd = ["systemctl", "--user", *sub_args] if scope == "user" else ["systemctl", *sub_args]
+    code, out, err = run_cmd(base_cmd)
+    if code == 0 or not allow_sudo or scope == "user":
+        return code, out, err, False
+
+    error_msg = err or out
+    if _needs_sudo(error_msg):
+        s_code, s_out, s_err = run_cmd(["sudo", "-n", "systemctl", *sub_args])
+        if s_code == 0:
+            return 0, s_out, s_err, True
+        return s_code, s_out, s_err or error_msg, False
+    return code, out, err, False
+
+
+def load_tracked_services() -> List[Dict[str, Any]]:
+    with _tracked_lock:
+        if not TRACKED_FILE.exists():
+            return []
+        try:
+            with open(TRACKED_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                return data if isinstance(data, list) else []
+        except Exception:
+            return []
+
+
+def save_tracked_services(services: List[Dict[str, Any]]) -> None:
+    """Atomically persist tracked services metadata to disk."""
+    with _tracked_lock:
+        TRACKED_FILE.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(dir=str(TRACKED_FILE.parent), prefix=".tracked_", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(services, f, indent=2, ensure_ascii=False)
+            os.replace(tmp_path, TRACKED_FILE)
+        except Exception:
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+            raise
+
+
+def _resolve_service_scope(service_name: str, explicit_scope: Optional[str] = None) -> str:
+    if explicit_scope in ("system", "user"):
+        return explicit_scope
+    for item in load_tracked_services():
+        if item.get("name") == service_name and item.get("scope") in ("system", "user"):
+            return item["scope"]
+    if (SYSTEMD_SYSTEM_DIR / service_name).exists():
+        return "system"
+    if (SYSTEMD_USER_DIR / service_name).exists():
+        return "user"
+    return "system"
+
+
+def _unit_dir_for_scope(scope: str) -> Path:
+    return SYSTEMD_USER_DIR if scope == "user" else SYSTEMD_SYSTEM_DIR
 
 
 def scan_custom_system_services() -> List[Dict[str, str]]:
-    """Scan /etc/systemd/system and ~/.config/systemd/user for real unit files"""
-    discovered = []
+    """Scan `/etc/systemd/system` and `~/.config/systemd/user` for custom `.service` unit files."""
+    discovered: List[Dict[str, str]] = []
 
-    # 1. Scan /etc/systemd/system (System services)
     if SYSTEMD_SYSTEM_DIR.exists():
         for item in SYSTEMD_SYSTEM_DIR.glob("*.service"):
-            # Real file (not a symlink to /lib/systemd or /usr/lib/systemd)
             if not item.is_symlink():
                 discovered.append({"name": item.name, "scope": "system", "category": "System (Custom)"})
             else:
-                target = str(item.resolve())
+                try:
+                    target = str(item.resolve())
+                except (OSError, RuntimeError):
+                    continue
                 if not target.startswith("/lib/systemd") and not target.startswith("/usr/lib/systemd"):
                     discovered.append({"name": item.name, "scope": "system", "category": "System (Custom)"})
 
-    # 2. Scan ~/.config/systemd/user (User-level services)
     if SYSTEMD_USER_DIR.exists():
         for item in SYSTEMD_USER_DIR.glob("*.service"):
             discovered.append({"name": item.name, "scope": "user", "category": "User Service"})
@@ -68,20 +174,10 @@ def scan_custom_system_services() -> List[Dict[str, str]]:
     return discovered
 
 
-def format_bytes(size: int) -> str:
-    if size <= 0 or size > 10**15:
-        return "-"
-    for unit in ["B", "KB", "MB", "GB", "TB"]:
-        if size < 1024.0:
-            return f"{size:.1f} {unit}"
-        size /= 1024.0
-    return f"{size:.1f} PB"
-
-
-def get_service_details(service_name: str) -> Dict:
-    """Retrieve detailed properties of a systemd unit"""
-    if not service_name.endswith(".service"):
-        service_name = f"{service_name}.service"
+def get_service_details(service_name: str, scope: Optional[str] = None) -> Dict[str, Any]:
+    """Retrieve live properties of a systemd unit."""
+    name = normalize_service_name(service_name)
+    resolved_scope = _resolve_service_scope(name, scope)
 
     props_to_fetch = [
         "Id",
@@ -97,10 +193,12 @@ def get_service_details(service_name: str) -> Dict:
         "FragmentPath",
         "User",
     ]
-    cmd = ["systemctl", "show", service_name, f"--property={','.join(props_to_fetch)}"]
-    code, out, _ = run_cmd(cmd)
+    code, out, _, _ = _run_systemctl(
+        ["show", f"--property={','.join(props_to_fetch)}", "--", name],
+        scope=resolved_scope,
+    )
 
-    props = {}
+    props: Dict[str, str] = {}
     if code == 0:
         for line in out.splitlines():
             if "=" in line:
@@ -116,25 +214,21 @@ def get_service_details(service_name: str) -> Dict:
     pid = int(pid_str) if pid_str.isdigit() else 0
 
     mem_str = props.get("MemoryCurrent", "0")
-    mem_bytes = int(mem_str) if mem_str.isdigit() else 0
+    raw_mem = int(mem_str) if mem_str.isdigit() else 0
+    mem_bytes = raw_mem if 0 < raw_mem <= MAX_VALID_BYTES else 0
 
+    unit_dir = _unit_dir_for_scope(resolved_scope)
     unit_path = props.get("FragmentPath", "")
-    if not unit_path and (SYSTEMD_SYSTEM_DIR / service_name).exists():
-        unit_path = str(SYSTEMD_SYSTEM_DIR / service_name)
+    if not unit_path and (unit_dir / name).exists():
+        unit_path = str(unit_dir / name)
 
-    active_since = props.get("ActiveEnterTimestamp", "")
-
-    # Execution user
     exec_user = props.get("User", "")
     if not exec_user or exec_user == "[not set]":
-        exec_user = "root"
-
-    # Self-detection
-    cur_pid = os.getpid()
-    is_self = (service_name in ["service-viewer.service", "service-viewer"]) or (pid > 0 and (pid == cur_pid or pid == os.getppid()))
+        exec_user = os.environ.get("USER", "user") if resolved_scope == "user" else "root"
 
     return {
-        "name": service_name,
+        "name": name,
+        "scope": resolved_scope,
         "description": props.get("Description", ""),
         "load_state": load_state,
         "active_state": active_state,
@@ -142,25 +236,21 @@ def get_service_details(service_name: str) -> Dict:
         "unit_file_state": unit_file_state,
         "pid": pid,
         "execution_user": exec_user,
-        "is_self": is_self,
+        "is_self": is_self_service(name, pid),
         "memory_formatted": format_bytes(mem_bytes),
         "memory_bytes": mem_bytes,
-        "active_since": active_since,
+        "active_since": props.get("ActiveEnterTimestamp", ""),
         "unit_path": unit_path,
-        "is_running": active_state == "active" and sub_state == "running",
+        "is_running": active_state == "active" and sub_state in ("running", "exited"),
         "is_failed": active_state == "failed" or sub_state == "failed",
         "is_enabled": unit_file_state == "enabled",
     }
 
 
-def get_all_managed_services() -> List[Dict]:
-    """Get list of tracked services merged with auto-discovered custom services"""
-    tracked = {s["name"]: s for s in load_tracked_services()}
-    custom_units = scan_custom_system_services()
-
-    # Add custom units to tracked if not present
-    updated = False
-    for item in custom_units:
+def get_all_managed_services() -> List[Dict[str, Any]]:
+    """Return tracked services merged in-memory with auto-discovered custom units (no GET write side-effect)."""
+    tracked: Dict[str, Dict[str, Any]] = {s["name"]: dict(s) for s in load_tracked_services() if s.get("name")}
+    for item in scan_custom_system_services():
         unit_name = item["name"]
         if unit_name not in tracked:
             tracked[unit_name] = {
@@ -168,175 +258,200 @@ def get_all_managed_services() -> List[Dict]:
                 "description": "",
                 "category": item.get("category", "Custom"),
                 "scope": item.get("scope", "system"),
-                "tracked_at": datetime.now(timezone.utc).isoformat(),
             }
-            updated = True
 
-    if updated:
-        save_tracked_services(list(tracked.values()))
-
-    result = []
+    result: List[Dict[str, Any]] = []
     for s_meta in tracked.values():
-        name = s_meta["name"]
-        details = get_service_details(name)
-        # Merge metadata
-        merged = {**s_meta, **details}
-        result.append(merged)
+        try:
+            details = get_service_details(s_meta["name"], scope=s_meta.get("scope"))
+        except ValueError:
+            continue
+        result.append({**s_meta, **details})
 
-    # Sort: running first, then name
     result.sort(key=lambda x: (0 if x.get("is_running") else 1, x["name"]))
     return result
 
 
-def control_service(service_name: str, action: str) -> Tuple[bool, str]:
-    """Run start, stop, restart, enable, disable on a service"""
-    if not service_name.endswith(".service"):
-        service_name = f"{service_name}.service"
+def control_service(service_name: str, action: str, scope: Optional[str] = None) -> Tuple[bool, str]:
+    """Run start/stop/restart/enable/disable/reload on a service with self-protection."""
+    try:
+        name = normalize_service_name(service_name)
+    except ValueError as e:
+        return False, str(e)
 
-    # Self-protection: Prevent stopping or disabling the dashboard service itself
-    if service_name in ["service-viewer.service", "service-viewer"]:
-        if action in ["stop", "disable"]:
-            return False, "자체 보호: Service Viewer 대시보드 자기 자신은 웹 화면에서 중지하거나 비활성화할 수 없습니다. (터미널에서 직접 제어하세요)"
+    action = (action or "").strip().lower()
+    if action not in ALLOWED_ACTIONS:
+        return False, f"Invalid action '{action}'. Allowed: {', '.join(sorted(ALLOWED_ACTIONS))}"
 
-    allowed_actions = ["start", "stop", "restart", "enable", "disable", "reload"]
-    if action not in allowed_actions:
-        return False, f"Invalid action '{action}'. Allowed: {', '.join(allowed_actions)}"
+    if is_self_service(name) and action in ("stop", "disable"):
+        return (
+            False,
+            "자체 보호: Service Viewer 대시보드 자기 자신은 웹 화면에서 중지하거나 비활성화할 수 없습니다. (터미널에서 직접 제어하세요)",
+        )
 
-    cmd = ["systemctl", action, service_name]
-    code, out, err = run_cmd(cmd)
-
-    # If failed due to permissions, try sudo if possible or return helpful message
+    resolved_scope = _resolve_service_scope(name, scope)
+    code, out, err, used_sudo = _run_systemctl([action, "--", name], scope=resolved_scope, allow_sudo=True)
     if code != 0:
         error_msg = err or out or f"Failed with exit code {code}"
-        if "interactive authentication" in error_msg.lower() or "access denied" in error_msg.lower():
-            # Try with sudo -n
-            sudo_code, s_out, s_err = run_cmd(["sudo", "-n", "systemctl", action, service_name])
-            if sudo_code == 0:
-                return True, f"Service {service_name} {action}ed successfully via sudo"
+        if _needs_sudo(error_msg):
             return False, f"권한 부족: 'sudo' 실행 또는 passwordless sudoers 설정이 필요합니다. ({error_msg})"
         return False, error_msg
 
-    return True, f"Service {service_name} {action}ed successfully"
+    suffix = " via sudo" if used_sudo else ""
+    return True, f"Service {name} {action}ed successfully{suffix}"
 
 
-def get_service_logs(service_name: str, lines: int = 100) -> str:
-    """Fetch journalctl logs for service"""
-    if not service_name.endswith(".service"):
-        service_name = f"{service_name}.service"
+def get_service_logs(service_name: str, lines: int = 100, scope: Optional[str] = None) -> str:
+    """Fetch recent `journalctl` logs for a service."""
+    try:
+        name = normalize_service_name(service_name)
+    except ValueError as e:
+        return str(e)
 
-    cmd = ["journalctl", "-u", service_name, "-n", str(lines), "--no-pager"]
+    resolved_scope = _resolve_service_scope(name, scope)
+    cmd = ["journalctl"]
+    if resolved_scope == "user":
+        cmd.append("--user")
+    cmd.extend(["-u", name, "-n", str(int(lines)), "--no-pager"])
+
     code, out, err = run_cmd(cmd)
     if code == 0:
         return out if out else "(No log entries found for this service)"
     return f"Error reading logs: {err or out}"
 
 
-def read_unit_content(service_name: str) -> Tuple[bool, str]:
-    """Read .service file content"""
-    if not service_name.endswith(".service"):
-        service_name = f"{service_name}.service"
+def read_unit_content(service_name: str, scope: Optional[str] = None) -> Tuple[bool, str]:
+    """Read `.service` unit file content safely."""
+    try:
+        name = normalize_service_name(service_name)
+    except ValueError as e:
+        return False, str(e)
 
-    unit_file = SYSTEMD_SYSTEM_DIR / service_name
+    resolved_scope = _resolve_service_scope(name, scope)
+    unit_file = _unit_dir_for_scope(resolved_scope) / name
     if unit_file.exists():
         try:
-            with open(unit_file, "r", encoding="utf-8") as f:
-                return True, f.read()
+            return True, unit_file.read_text(encoding="utf-8")
         except PermissionError:
-            # Try sudo cat
-            code, out, err = run_cmd(["sudo", "-n", "cat", str(unit_file)])
-            if code == 0:
-                return True, out
+            if resolved_scope == "system":
+                code, out, _ = run_cmd(["sudo", "-n", "cat", "--", str(unit_file)])
+                if code == 0:
+                    return True, out
             return False, f"Permission denied reading {unit_file}"
-        except Exception as e:
+        except OSError as e:
             return False, str(e)
 
-    # Fallback to systemctl cat
-    code, out, err = run_cmd(["systemctl", "cat", service_name])
+    code, out, _, _ = _run_systemctl(["cat", "--", name], scope=resolved_scope)
     if code == 0 and out:
         return True, out
-    return False, f"Unit file for {service_name} not found."
+    return False, f"Unit file for {name} not found."
 
 
-def write_unit_file(service_name: str, content: str, enable_now: bool = False, category: str = "Custom") -> Tuple[bool, str]:
-    """Write unit file to /etc/systemd/system/ and reload daemon"""
-    if not service_name.endswith(".service"):
-        service_name = f"{service_name}.service"
-
-    unit_file = SYSTEMD_SYSTEM_DIR / service_name
-
-    # Try direct write
-    write_success = False
+def write_unit_file(
+    service_name: str,
+    content: str,
+    enable_now: bool = False,
+    category: str = "Custom",
+    scope: Optional[str] = None,
+) -> Tuple[bool, str]:
+    """Write a systemd unit file safely, reload daemon, and optionally enable/start it."""
     try:
-        with open(unit_file, "w", encoding="utf-8") as f:
-            f.write(content)
-        write_success = True
+        name = normalize_service_name(service_name)
+    except ValueError as e:
+        return False, str(e)
+
+    if is_self_service(name):
+        return (
+            False,
+            "자체 보호: Service Viewer 자기 자신의 유닛 파일은 웹 화면에서 수정할 수 없습니다.",
+        )
+
+    resolved_scope = _resolve_service_scope(name, scope)
+    unit_dir = _unit_dir_for_scope(resolved_scope)
+    unit_file = unit_dir / name
+
+    try:
+        if resolved_scope == "user":
+            unit_dir.mkdir(parents=True, exist_ok=True)
+        unit_file.write_text(content, encoding="utf-8")
     except PermissionError:
-        # Write to temp file then sudo mv
-        temp_file = DATA_DIR / f".tmp_{service_name}"
-        with open(temp_file, "w", encoding="utf-8") as f:
-            f.write(content)
-        code, _, err = run_cmd(["sudo", "-n", "mv", str(temp_file), str(unit_file)])
-        if code == 0:
-            run_cmd(["sudo", "-n", "chmod", "644", str(unit_file)])
-            write_success = True
-        else:
-            if temp_file.exists():
-                temp_file.unlink()
-            return False, f"파일 저장 실패 (권한 필요): {err or 'sudo 권한이 필요합니다'}"
+        if resolved_scope == "user":
+            return False, f"유저 유닛 파일 저장 권한이 없습니다: {unit_file}"
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(dir=str(DATA_DIR), prefix=".unit_", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(content)
+            code, _, err = run_cmd(["sudo", "-n", "install", "-m", "644", "-o", "root", "-g", "root", tmp_path, str(unit_file)])
+            if code != 0:
+                return False, f"파일 저장 실패 (권한 필요): {err or 'sudo 권한이 필요합니다'}"
+        finally:
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+    except OSError as e:
+        return False, f"유닛 파일 저장 오류: {e}"
 
-    # Reload systemd
-    code, _, err = run_cmd(["systemctl", "daemon-reload"])
-    if code != 0:
-        run_cmd(["sudo", "-n", "systemctl", "daemon-reload"])
+    reload_code, _, reload_err, _ = _run_systemctl(["daemon-reload"], scope=resolved_scope, allow_sudo=True)
+    if reload_code != 0:
+        return False, f"유닛 파일은 저장되었으나 daemon-reload 실패: {reload_err}"
 
-    # Update tracked list
     tracked = load_tracked_services()
-    existing = next((s for s in tracked if s["name"] == service_name), None)
-    if not existing:
-        tracked.append({
-            "name": service_name,
-            "description": "",
-            "category": category,
-            "tracked_at": datetime.now(timezone.utc).isoformat(),
-        })
+    if not any(s.get("name") == name for s in tracked):
+        tracked.append(
+            {
+                "name": name,
+                "description": "",
+                "category": category,
+                "scope": resolved_scope,
+                "tracked_at": datetime.now(timezone.utc).isoformat(),
+            }
+        )
         save_tracked_services(tracked)
 
     if enable_now:
-        control_service(service_name, "enable")
-        control_service(service_name, "start")
+        ok_en, msg_en = control_service(name, "enable", scope=resolved_scope)
+        ok_st, msg_st = control_service(name, "start", scope=resolved_scope)
+        if not ok_en or not ok_st:
+            return False, f"유닛 저장 완료, 하지만 활성화/시작 중 오류 발생: {msg_en}; {msg_st}"
 
-    return True, f"Service unit {service_name} created/updated successfully."
+    return True, f"Service unit {name} created/updated successfully."
 
 
-def delete_service_unit(service_name: str) -> Tuple[bool, str]:
-    """Stop, disable, remove file, reload daemon, and un-track service"""
-    if not service_name.endswith(".service"):
-        service_name = f"{service_name}.service"
+def delete_service_unit(service_name: str, scope: Optional[str] = None) -> Tuple[bool, str]:
+    """Stop, disable, delete unit file, reload daemon, and un-track service (with self-protection)."""
+    try:
+        name = normalize_service_name(service_name)
+    except ValueError as e:
+        return False, str(e)
 
-    # Stop and disable
-    control_service(service_name, "stop")
-    control_service(service_name, "disable")
+    if is_self_service(name):
+        return (
+            False,
+            "자체 보호: Service Viewer 대시보드 자기 자신은 웹 화면에서 삭제할 수 없습니다.",
+        )
 
-    unit_file = SYSTEMD_SYSTEM_DIR / service_name
+    resolved_scope = _resolve_service_scope(name, scope)
+    control_service(name, "stop", scope=resolved_scope)
+    control_service(name, "disable", scope=resolved_scope)
+
+    unit_file = _unit_dir_for_scope(resolved_scope) / name
     if unit_file.exists():
         try:
             unit_file.unlink()
         except PermissionError:
-            code, _, err = run_cmd(["sudo", "-n", "rm", "-f", str(unit_file)])
+            if resolved_scope == "user":
+                return False, f"파일 삭제 권한이 없습니다: {unit_file}"
+            code, _, err = run_cmd(["sudo", "-n", "rm", "-f", "--", str(unit_file)])
             if code != 0:
                 return False, f"파일 삭제 실패: {err}"
+        except OSError as e:
+            return False, f"파일 삭제 오류: {e}"
 
-    # Reload systemd
-    code, _, _ = run_cmd(["systemctl", "daemon-reload"])
-    if code != 0:
-        run_cmd(["sudo", "-n", "systemctl", "daemon-reload"])
+    _run_systemctl(["daemon-reload"], scope=resolved_scope, allow_sudo=True)
 
-    # Remove from tracked
-    tracked = load_tracked_services()
-    tracked = [s for s in tracked if s["name"] != service_name]
+    tracked = [s for s in load_tracked_services() if s.get("name") != name]
     save_tracked_services(tracked)
-
-    return True, f"Service {service_name} deleted successfully."
+    return True, f"Service {name} deleted successfully."
 
 
 def generate_service_template(
@@ -348,32 +463,43 @@ def generate_service_template(
     restart: str = "always",
     env_vars: Optional[List[str]] = None,
 ) -> str:
-    """Generate standard systemd service unit template"""
+    """Generate a validated systemd `.service` unit template."""
+    name = normalize_service_name(service_name)
+    clean_desc = _sanitize_directive_value("description", description or name)
+    clean_exec = _sanitize_directive_value("exec_start", exec_start)
+    if not clean_exec:
+        raise ValueError("exec_start 값은 필수입니다.")
+
+    clean_restart = _sanitize_directive_value("restart", restart or "always")
+    if clean_restart not in ALLOWED_RESTART_POLICIES:
+        raise ValueError(f"허용되지 않은 Restart 정책입니다: {clean_restart!r}")
+
     lines = [
         "[Unit]",
-        f"Description={description or service_name}",
+        f"Description={clean_desc}",
         "After=network.target",
         "",
         "[Service]",
         "Type=simple",
     ]
-    if user:
-        lines.append(f"User={user}")
-    if working_dir:
-        lines.append(f"WorkingDirectory={working_dir}")
+    if user and user.strip():
+        lines.append(f"User={_sanitize_directive_value('user', user)}")
+    if working_dir and working_dir.strip():
+        lines.append(f"WorkingDirectory={_sanitize_directive_value('working_dir', working_dir)}")
 
-    if env_vars:
-        for env in env_vars:
-            if env.strip():
-                lines.append(f"Environment={env.strip()}")
+    for env in env_vars or []:
+        if env and env.strip():
+            lines.append(f"Environment={_sanitize_directive_value('environment', env)}")
 
-    lines.extend([
-        f"ExecStart={exec_start}",
-        f"Restart={restart}",
-        "RestartSec=3",
-        "",
-        "[Install]",
-        "WantedBy=multi-user.target",
-        "",
-    ])
+    lines.extend(
+        [
+            f"ExecStart={clean_exec}",
+            f"Restart={clean_restart}",
+            "RestartSec=3",
+            "",
+            "[Install]",
+            "WantedBy=multi-user.target",
+            "",
+        ]
+    )
     return "\n".join(lines)

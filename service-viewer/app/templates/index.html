@@ -3,10 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Service Viewer - systemd & Docker 통합 대시보드</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <title>Service Viewer - {% if docker_only %}Docker 컨테이너 대시보드{% else %}systemd & Docker 통합 대시보드{% endif %}</title>
   <link rel="stylesheet" href="/static/css/style.css">
 </head>
 <body>
@@ -15,20 +12,22 @@
     <header class="navbar">
       <div class="nav-left">
         <div class="nav-brand">
-          <div class="brand-icon">⚡</div>
+          <div class="brand-icon">{% if docker_only %}🐳{% else %}⚡{% endif %}</div>
           <div class="brand-text">
             <h1>Service Viewer</h1>
-            <span class="sub-text">systemd & Docker 통합 대시보드</span>
+            <span class="sub-text">{% if docker_only %}Docker 컨테이너 전용 대시보드{% else %}systemd & Docker 통합 대시보드{% endif %}</span>
           </div>
         </div>
         <!-- Main Navigation Tabs -->
         <nav class="nav-tabs">
+          {% if not docker_only %}
           <button class="nav-tab active" id="tab-nav-systemd" data-tab="systemd">
             <span class="tab-icon">⚡</span>
             <span>systemd 서비스</span>
             <span class="tab-badge" id="badge-systemd-count">0</span>
           </button>
-          <button class="nav-tab" id="tab-nav-docker" data-tab="docker">
+          {% endif %}
+          <button class="nav-tab {% if docker_only %}active{% endif %}" id="tab-nav-docker" data-tab="docker">
             <span class="tab-icon">🐳</span>
             <span>Docker 컨테이너</span>
             <span class="tab-badge" id="badge-docker-count">0</span>
@@ -37,16 +36,20 @@
       </div>
 
       <div class="nav-actions">
-        <a href="/metrics" target="_blank" class="badge badge-prom" title="Prometheus 표준 메트릭 스크랩 엔드포인트 새 창 열기">
+        <a href="/metrics" target="_blank" rel="noopener noreferrer" class="badge badge-prom" title="Prometheus 표준 메트릭 스크랩 엔드포인트 새 창 열기">
           <span class="indicator orange"></span> 📊 Prometheus /metrics
         </a>
-        {% if is_root %}
+        {% if docker_only %}
+        <div class="badge badge-docker-mode" title="컨테이너 전용 모드(DOCKER_ONLY=true)로 실행 중">
+          <span class="indicator blue"></span> 🐳 Docker 전용 모드
+        </div>
+        {% elif is_root %}
         <div class="badge badge-root" title="모든 시스템 서비스 제어 및 파일 생성/수정 가능">
           <span class="indicator green"></span> Root 권한 활성
         </div>
         {% else %}
         <div class="badge badge-user" title="일반 유저 모드로 실행 중 (상태/로그 조회 가능)">
-          <span class="indicator blue"></span> 사용자 모드 (ck21im)
+          <span class="indicator blue"></span> 사용자 모드 ({{ current_user }})
         </div>
         {% endif %}
         <button id="btn-refresh" class="btn btn-secondary">
@@ -57,15 +60,15 @@
 
     <!-- Main Container -->
     <main class="main-content">
+      {% if not docker_only %}
       <!-- ================= SECTION 1: SYSTEMD SERVICES ================= -->
       <div id="section-systemd" class="tab-section active">
-        <!-- Notice banner if non-root -->
         {% if not is_root %}
         <div class="alert-banner">
           <div class="alert-icon">ℹ️</div>
           <div class="alert-body">
-            <strong>안내:</strong> 현재 일반 사용자 모드로 구동 중입니다. 서비스 상태 및 실시간 로그는 자유롭게 조회 가능하며, 
-            새 서비스 생성/재시작/삭제 시에는 서버를 <code>sudo python3 run.py</code>로 실행하시거나 비밀번호 없는 sudoers 설정이 필요합니다.
+            <strong>안내:</strong> 현재 일반 사용자 모드(<code>{{ current_user }}</code>)로 구동 중입니다. 서비스 상태 및 로그는 자유롭게 조회 가능하며,
+            시스템 서비스 제어/Unit 파일 수정 시에는 <code>sudo python3 run.py</code> 실행 또는 passwordless sudoers 설정이 필요합니다.
           </div>
         </div>
         {% endif %}
@@ -116,9 +119,7 @@
 
         <!-- Services Grid / Cards -->
         <section class="services-container">
-          <div id="services-grid" class="services-grid">
-            <!-- Dynamically populated via app.js -->
-          </div>
+          <div id="services-grid" class="services-grid"></div>
           <div id="empty-state" class="empty-state" style="display: none;">
             <div class="empty-icon">📦</div>
             <h3>등록된 커스텀 서비스가 없습니다</h3>
@@ -126,9 +127,10 @@
           </div>
         </section>
       </div>
+      {% endif %}
 
       <!-- ================= SECTION 2: DOCKER CONTAINERS ================= -->
-      <div id="section-docker" class="tab-section" style="display: none;">
+      <div id="section-docker" class="tab-section {% if docker_only %}active{% endif %}" style="{% if not docker_only %}display: none;{% endif %}">
         <!-- Docker Connection Banner -->
         <div id="docker-status-banner" class="alert-banner">
           <div class="alert-icon" id="docker-status-icon">🐳</div>
@@ -150,7 +152,7 @@
             <div class="kpi-sub">정상 서비스 중</div>
           </div>
           <div class="kpi-card kpi-neutral" data-docker-filter="stopped">
-            <div class="kpi-title">중지됨 (Exited)</div>
+            <div class="kpi-title">중지됨 (Stopped)</div>
             <div class="kpi-value" id="docker-kpi-stopped">0</div>
             <div class="kpi-sub">정지 또는 종료된 상태</div>
           </div>
@@ -193,9 +195,7 @@
 
         <!-- Docker Containers Grid -->
         <section class="services-container">
-          <div id="docker-grid" class="services-grid docker-grid">
-            <!-- Dynamically populated via app.js -->
-          </div>
+          <div id="docker-grid" class="services-grid docker-grid"></div>
           <div id="docker-empty-state" class="empty-state" style="display: none;">
             <div class="empty-icon">🐳</div>
             <h3>조회된 도커 컨테이너가 없습니다</h3>
@@ -223,7 +223,7 @@
           </select>
           <label class="auto-refresh-toggle">
             <input type="checkbox" id="log-auto-refresh">
-            <span>실시간 감시 (3초)</span>
+            <span>자동 갱신 (3초)</span>
           </label>
           <button id="btn-copy-logs" class="btn btn-sm btn-secondary" title="클립보드 복사">📋 복사</button>
           <button id="btn-refresh-logs" class="btn btn-sm btn-secondary">🔄</button>
@@ -242,6 +242,7 @@
     </div>
   </div>
 
+  {% if not docker_only %}
   <!-- Modal: Edit Unit File (systemd) -->
   <div id="modal-edit-unit" class="modal-overlay">
     <div class="modal-content modal-lg">
@@ -273,6 +274,7 @@
       </div>
     </div>
   </div>
+  {% endif %}
 
   <!-- Modal: Docker Container Inspect Details -->
   <div id="modal-docker-inspect" class="modal-overlay">
@@ -298,6 +300,7 @@
   <!-- Toast Notification Container -->
   <div id="toast-container" class="toast-container"></div>
 
+  <script>window.DOCKER_ONLY = {{ 'true' if docker_only else 'false' }};</script>
   <script src="/static/js/app.js"></script>
 </body>
 </html>

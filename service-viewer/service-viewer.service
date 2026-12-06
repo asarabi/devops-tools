@@ -1,14 +1,16 @@
 [Unit]
-Description=Service Viewer Dashboard (systemd Custom Services Manager)
-After=network.target
+Description=Service Viewer Dashboard (systemd & Docker Manager)
+After=network-online.target docker.service
+Wants=network-online.target docker.service
 
 [Service]
 Type=simple
 User=root
-WorkingDirectory=/home/ck21im/dev/devops-tools/service-viewer
-Environment="PYTHONPATH=/home/ck21im/.local/lib/python3.10/site-packages"
+WorkingDirectory=__WORK_DIR__
+Environment="HOST=127.0.0.1"
 Environment="PORT=8082"
-ExecStart=/usr/bin/python3 /home/ck21im/dev/devops-tools/service-viewer/run.py
+Environment="RELOAD=false"
+ExecStart=__PYTHON_BIN__ __WORK_DIR__/run.py
 Restart=always
 RestartSec=3
 

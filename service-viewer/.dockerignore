@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+tests/
+data/*.json
+.pytest_cache/
+.git/
+.gitignore
+README.md
+*.sh
+*.service

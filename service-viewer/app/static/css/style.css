@@ -1175,3 +1175,48 @@ body {
   color: #a5b4fc;
   font-weight: 600;
 }
+
+/* Additional utility & Docker-only mode classes */
+.kpi-card.kpi-warning {
+  border-top: 3px solid var(--warning);
+}
+
+.badge-docker-mode {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #bfdbfe;
+}
+
+.mt-3 {
+  margin-top: 0.75rem;
+}
+
+.btn-loading {
+  opacity: 0.65;
+  pointer-events: none;
+}
+
+
+/* Utility & Missing UI State Styles */
+.mt-3 {
+  margin-top: 0.75rem;
+}
+
+.kpi-card.kpi-warning .kpi-value {
+  color: var(--warning);
+}
+
+.badge-docker-mode {
+  background: #e0f2fe;
+  color: #0369a1;
+  border: 1px solid #bae6fd;
+}
+
+.btn.btn-loading {
+  opacity: 0.65;
+  pointer-events: none;
+}
+
+.service-card.paused {
+  border-left: 4px solid var(--warning);
+}

@@ -6,13 +6,12 @@ services:
     container_name: service-viewer
     restart: unless-stopped
     ports:
-      - "8082:8082"
+      - "${BIND_HOST:-127.0.0.1}:${PORT:-8082}:${PORT:-8082}"
     volumes:
       # Mount Docker socket to monitor and control host containers
       - /var/run/docker.sock:/var/run/docker.sock
-      # Mount data folder for state persistence
-      - ./data:/app/data
     environment:
       - TZ=Asia/Seoul
-      - PORT=8082
+      - PORT=${PORT:-8082}
+      - RELOAD=false
       - DOCKER_ONLY=true
