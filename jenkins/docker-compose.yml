@@ -1,20 +1,22 @@
 services:
   jenkins:
+    image: devops-tools/jenkins:2.541.3-lts-jdk17
     build:
       context: .
       dockerfile: Dockerfile
     container_name: jenkins
     restart: unless-stopped
     ports:
-      - "9090:8080"
-      - "50000:50000"
+      - "${BIND_HOST:-127.0.0.1}:${JENKINS_PORT:-9090}:8080"
+      - "${BIND_HOST:-127.0.0.1}:${JENKINS_AGENT_PORT:-50000}:50000"
     volumes:
-      - ${HOME}/jenkins_backup:/var/jenkins_home
+      - "${JENKINS_HOME_DIR:-${HOME}/jenkins_backup}:/var/jenkins_home"
     environment:
       - TZ=Asia/Seoul
-    entrypoint: >
-      bash -c "
-        chown -R jenkins:jenkins /var/jenkins_home &&
-        exec su jenkins -c /usr/local/bin/jenkins.sh
-      "
-    user: root
+      - JAVA_OPTS=${JAVA_OPTS:--Xms512m -Xmx2048m -Djava.awt.headless=true}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/login >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
