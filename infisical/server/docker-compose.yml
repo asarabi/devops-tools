@@ -6,7 +6,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${DB_USER:-infisical}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-infisical_secure_password}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in .env (run ./init.sh)}
       POSTGRES_DB: ${DB_NAME:-infisical}
     volumes:
       - postgres_data:/var/lib/postgresql/data
@@ -36,7 +36,7 @@ services:
 
   # 3. Infisical Standalone Core (Backend + Frontend)
   infisical:
-    image: infisical/infisical:latest
+    image: ${INFISICAL_IMAGE:-infisical/infisical:v0.167.8}
     container_name: infisical-core
     restart: unless-stopped
     depends_on:
@@ -45,23 +45,27 @@ services:
       redis:
         condition: service_healthy
     ports:
-      - "${INFISICAL_PORT:-8080}:8080"
+      - "${BIND_HOST:-127.0.0.1}:${INFISICAL_PORT:-8080}:8080"
     environment:
       NODE_ENV: ${NODE_ENV:-production}
-      ENCRYPTION_KEY: ${ENCRYPTION_KEY}
-      AUTH_SECRET: ${AUTH_SECRET}
-      DB_CONNECTION_URI: ${DB_CONNECTION_URI:-postgresql://${DB_USER:-infisical}:${DB_PASSWORD:-infisical_secure_password}@db:5432/${DB_NAME:-infisical}}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY must be set in .env (run ./init.sh)}
+      AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET must be set in .env (run ./init.sh)}
+      DB_CONNECTION_URI: ${DB_CONNECTION_URI:-postgresql://${DB_USER:-infisical}:${DB_PASSWORD:?DB_PASSWORD must be set}@db:5432/${DB_NAME:-infisical}}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
       SITE_URL: ${SITE_URL:-http://localhost:8080}
       TELEMETRY_ENABLED: ${TELEMETRY_ENABLED:-false}
-      SIGN_UP_ALLOWED: ${SIGN_UP_ALLOWED:-true}
-      INVITE_ONLY_SIGNUP: ${INVITE_ONLY_SIGNUP:-false}
     healthcheck:
-      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8080/api/status || exit 1"]
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:8080/api/status').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
       interval: 15s
       timeout: 5s
       retries: 5
-      start_period: 20s
+      start_period: 45s
     networks:
       - infisical-net
 
@@ -74,4 +78,3 @@ volumes:
 networks:
   infisical-net:
     driver: bridge
-
