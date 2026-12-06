@@ -1,102 +1,116 @@
 # DevOps Tools
 
-DevOps 자동화 및 형상 관리 운영을 위한 통합 도구 모음입니다.
+DevOps 자동화, 형상 관리, 인프라 모니터링 및 중앙 시크릿 관리를 위한 통합 도구 모음입니다.
 
 ---
 
 ## 구성 요소 (Components)
 
-| 컴포넌트 | 설명 | 기술 스택 | 링크 |
-|---|---|---|---|
-| **[repo-manager](./repo-manager)** | 레포지토리 및 브랜치 마이그레이션/동기화(Branch Sync) 웹 대시보드 | Python (FastAPI), HTML/CSS/JS, SQLite | [상세 가이드](./repo-manager/README.md) |
-| **[service-viewer](./service-viewer)** | 내가 등록한 systemd 커스텀 서비스 및 Docker 컨테이너 통합 관리 대시보드 | Python (FastAPI), HTML/CSS/JS, systemd, Docker | [상세 가이드](./service-viewer/README.md) |
-| **[jenkins](./jenkins)** | 버전 고정 및 보안 검증 플러그인 기반 재현 가능한 Jenkins CI/CD 환경 | Docker, Jenkins LTS, Docker Compose | [상세 가이드](./jenkins/README.md) |
-| **[infisical](./infisical)** | 중앙 집중식 시크릿 매니저 및 CI/CD 런타임 무디스크(Zero-Disk) 주입 도구 | Docker Compose, Infisical, Bash, Python (`uv`) | [상세 가이드](./infisical/README.md) |
+| 컴포넌트 | 설명 | 기본 포트 | 기술 스택 | 상세 가이드 |
+|---|---|---|---|---|
+| **[repo-manager](./repo-manager)** | 브랜치 마이그레이션/동기화(Branch Sync) & Gerrit/GitHub 메타데이터 관리 대시보드 | `8081` | Python (FastAPI, SQLAlchemy, httpx), HTML/CSS/JS | [README](./repo-manager/README.md) |
+| **[service-viewer](./service-viewer)** | 커스텀 systemd 서비스 & Docker 컨테이너 통합 모니터링/제어 대시보드 + Prometheus Exporter | `8082` | Python (FastAPI, Pure-Python Docker Client), systemd, Docker | [README](./service-viewer/README.md) |
+| **[jenkins](./jenkins)** | LTS JDK17 및 보안 검증 플러그인 122개 버전 고정 기반 재현 가능한 Jenkins CI/CD 환경 | `9090` | Docker, Jenkins `2.541.3-lts-jdk17`, Docker Compose | [README](./jenkins/README.md) |
+| **[infisical](./infisical)** | Self-Hosted 중앙 시크릿 매니저 및 CI/CD 무디스크(Zero-Disk) 런타임 주입 도구 | `8080` | Docker Compose, Infisical, Bash, Python (`uv` / `infisicalsdk`) | [README](./infisical/README.md) |
 
 ---
 
 ## 1. Repo Manager (Branch Migration & Sync Pipeline)
 
-대량의 `from-repo from-branch to-repo to-branch` 마이그레이션 대상 목록을 입력받아, 사전 검증(Dry-Run) 후 Jenkins 작업을 실행하고 파일 기반 영구 실행 이력을 관리합니다.
+대량의 `from-repo from-branch to-repo to-branch` 마이그레이션 목록을 입력받아 **사전 검증(Dry-Run)** 후 **Jenkins 파이프라인을 트리거**하고, 파일 기반 원자적 실행 이력을 관리합니다.
 
 - **실행 방법**:
   ```bash
   cd repo-manager
   pip install -r requirements.txt
-  python3 run.py
+  python3 run.py            # 운영 모드 (http://localhost:8081)
+  RELOAD=true python3 run.py  # 개발 모드 (자동 리로드)
+  # 또는 Docker 실행
+  docker compose up -d --build
   ```
-  - 대시보드: `http://localhost:8081`
 - **주요 기능**:
-  - 배치 다중 라인 입력 및 파일(.txt, .csv, .tsv) 드래그 앤 드롭
-  - 실시간 Dry-Run 사전 검증 (충돌/덮어쓰기 감지)
-  - Jenkins 파이프라인 연동 (`buildWithParameters`)
-  - `data/history/exec-{timestamp}.json` 파일 기반 영구 실행 이력 및 **원클릭 재수행(Rerun)** 지원
-  - SaaS 스타일 모던 대시보드 UI
+  - 다중 라인 입력 및 `.txt`/`.csv`/`.tsv` 파일 업로드·드래그 앤 드롭
+  - `repo-scope` 병렬 검증(장애 시 안전 차단) 및 내장 Mock 시뮬레이터 지원
+  - 서버 설정 기반 Jenkins `buildWithParameters` 연동 (SSRF/토큰 유출 방지, `QUEUED`/`FAILED`/`SIMULATED` 상태 구분)
+  - 원자적 실행 이력(`data/history/exec-*.json`) 조회, **재수행(Rerun)** 및 **삭제**
+  - 선택적 Gerrit(HTTP/SSH) & GitHub 메타데이터 주기 동기화 API (SQLite WAL + FK `CASCADE`)
 
 ---
 
-## 2. Service Viewer (systemd Custom Services Dashboard)
+## 2. Service Viewer (systemd & Docker Dashboard)
 
-Cockpit의 복잡한 400여 개 OS 기본 서비스를 배제하고, **오직 내가 등록한 커스텀 systemd 서비스만** 깔끔한 카드 UI로 모니터링 및 제어(추가/수정/삭제/재시작/로그)합니다.
+OS 기본 400여 개 시스템 서비스를 배제하고, **내가 등록한 커스텀 systemd 서비스 및 Docker 컨테이너만** 직관적인 카드 UI로 모니터링·제어합니다. 컨테이너로 배포할 때는 `DOCKER_ONLY=true` 전용 모드로 자동 전환됩니다.
 
 - **실행 방법**:
   ```bash
   cd service-viewer
   pip install -r requirements.txt
-  python3 run.py         # 일반 유저 (조회/로그)
-  sudo python3 run.py    # 관리자 (원클릭 생성/수정/재시작)
+  python3 run.py            # 일반 유저 모드 (조회/로그)
+  ./run.sh                  # ROOT 모드 (systemd 제어/Unit 편집)
+  ./install-service.sh      # systemd 영구 데몬 설치 (경로/Python 자동 치환)
+  ./docker-run.sh           # Docker 전용 모드 (DOCKER_ONLY=true, http://localhost:8082)
   ```
-  - 대시보드: `http://localhost:8082`
 - **주요 기능**:
-  - 사용자 등록 systemd 서비스 및 커스텀 `.service` 파일 자동 감지 및 제어
-  - Docker 컨테이너 실시간 모니터링 및 생명주기 제어(Start, Stop, Restart, Pause)
-  - Prometheus 스타일 실시간 메트릭(CPU%, RAM, Net I/O, Block I/O) 시각화 게이지
-  - `/metrics` 표준 Prometheus Exporter 엔드포인트 내장
-  - Unit 파일 웹 직접 편집기 (`daemon-reload` 자동 반영)
-  - 실시간 로그 뷰어 (`journalctl` 및 `docker logs` 지원)
+  - 시스템(`/etc/systemd/system`) 및 사용자(`~/.config/systemd/user`) 커스텀 서비스 자동 감지·제어·Unit 편집
+  - Docker 컨테이너 실시간 병렬 메트릭(CPU%, 캐시 제외 RAM, Net I/O, Block I/O) 및 생명주기 제어
+  - 대시보드 본체(`service-viewer.service` / `service-viewer` 컨테이너) 자체 보호 및 Inspect 민감 환경변수 마스킹
+  - `/metrics` 표준 Prometheus Exporter (`docker_daemon_up` 포함, 기본 live-only)
 
 ---
 
 ## 3. Jenkins (Docker Setup)
 
-LTS 버전 및 의존성이 해결된 플러그인 버전을 고정하여 안전하고 재현 가능한 Jenkins 환경을 제공합니다.
+`jenkins/jenkins:2.541.3-lts-jdk17` 베이스 이미지와 의존성이 해결된 **122개 플러그인** 버전을 고정하여 재현 가능한 Jenkins 환경을 제공합니다.
 
 - **실행 방법**:
   ```bash
   cd jenkins
-  docker compose up -d
+  docker compose up -d --build
   ```
-  - Jenkins 웹 UI: `http://localhost:9090`
+  - Jenkins 웹 UI: `http://127.0.0.1:9090` (외부 바인딩 시 `BIND_HOST=0.0.0.0`)
 - **주요 특징**:
-  - 보안 취약 플러그인(`ssh`, `ghprb`, `extended-choice-parameter` 등)을 안전한 최신 대안(`ssh-steps`, `github-branch-source`, `uno-choice`)으로 교체
-  - 데이터 영구 보존 (`~/jenkins_backup`)
+  - 보안 취약 플러그인(`ssh`, `ghprb`, `extended-choice-parameter`)을 안전한 대안(`ssh-steps`, `github-branch-source`, `uno-choice`)으로 교체
+  - `/usr/bin/tini --` + `gosu` 엔트리포인트로 정상 `SIGTERM` 전달 및 필요 시에만 볼륨 소유권 보정
+  - `JAVA_OPTS` 메모리 제한, 헬스 체크 및 `./scripts/lock-plugins.sh` 버전 고정 자동화 스크립트 포함
 
 ---
 
 ## 4. Infisical (Centralized Secret Management & Injection)
 
-Gerrit(HTTP Password) 및 GitHub(PAT) 등의 민감한 시크릿을 `.env`에 하드코딩하지 않고, Infisical 중앙 서버에서 Machine Identity(Universal Auth) 기반으로 런타임에 메모리로 주입하여 안전하게 빌드 및 자동화를 수행합니다.
+Gerrit(HTTP Password), GitHub(PAT) 등의 시크릿을 `.env`에 하드코딩하지 않고, Infisical 중앙 서버에서 **Machine Identity (Universal Auth 2단계 로그인)**로 런타임에 안전하게 주입합니다.
 
 - **서버 초기화 및 기동**:
   ```bash
   cd infisical/server
-  ./init.sh
+  ./init.sh                 # umask 077 + 권한 600 .env 생성 및 대화형 기동
   ```
   - Infisical 웹 대시보드: `http://localhost:8080`
 - **클라이언트 연동 도구 (`infisical/client`)**:
-  - `setup-git-auth.sh`: `~/.netrc` 파일 동적 생성 및 무인증 Git (`clone/fetch/push`) 자동화 (chmod 600)
-  - `run-with-secrets.sh`: Zero-Disk 프로세스 메모리 시크릿 주입 래퍼 (`infisical run -- <cmd>`)
-  - `secret_manager.py`: Python SDK 및 로컬 Fallback 지원 시크릿 조회 헬퍼 모듈 (`uv` 호환)
+  - `lib/common.sh`: 공통 stderr 로깅, `source` 미사용 안전 `.env` 파서, Universal Auth 로그인 헬퍼
+  - `setup-git-auth.sh`: 마커 블록 기반 `~/.netrc` 동적 생성(`chmod 600`, 기존 `default`/타 호스트 보존) 및 `--cleanup` 정리
+  - `run-with-secrets.sh`: Zero-Disk 메모리 시크릿 주입 래퍼 + 서버 장애 시 안전한 로컬 `.env` Fallback
+  - `secret_manager.py`: 최신 공식 `infisicalsdk` 우선 지원, 경로별 TTL 스레드 안전 캐싱 Python 헬퍼 (`uv` 호환)
+
+---
+
+## 전체 테스트 실행
+
+각 컴포넌트는 외부 서버나 호스트 데몬을 변경하지 않는 독립적인 단위/통합 테스트를 제공합니다.
+
+```bash
+# 1. Service Viewer (24 tests)
+(cd service-viewer && python3 -m unittest discover -s tests -v)
+
+# 2. Repo Manager (11 tests)
+(cd repo-manager && python3 -m unittest discover -s tests -v)
+
+# 3. Infisical Client (6 tests — Python + Bash 통합 테스트)
+(cd infisical/client && python3 -m unittest discover -s tests -v)
+```
 
 ---
 
 ## 커밋 컨벤션 (Commit Convention)
 
-본 저장소는 Conventional Commits 규칙을 준수합니다:
-- `feat`: 새로운 기능 추가
-- `fix`: 버그 수정
-- `docs`: 문서 변경 (README 등)
-- `refactor`: 코드 구조 개선
-- `chore`: 빌드, 의존성 및 설정 파일 관리
-
+본 저장소는 Conventional Commits 규칙을 준수합니다 (`feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `ci`).  
 상세 규칙은 [CLAUDE.md](./CLAUDE.md)를 참고하세요.
