@@ -6,10 +6,21 @@ services:
     container_name: repo-manager
     restart: unless-stopped
     ports:
-      - "8081:8000"
+      - "${BIND_HOST:-127.0.0.1}:${PORT:-8081}:8000"
     volumes:
-      - ./config.yaml:/app/config.yaml:ro
-      - ${HOME}/repo-manager-data:/app/data
+      - repo_manager_data:/app/data
+      # config.yaml 사용 시 아래 주석 해제 (호스트에 파일이 먼저 존재해야 함)
+      # - ./config.yaml:/app/config.yaml:ro
     environment:
       - CONFIG_PATH=/app/config.yaml
+      - DATA_DIR=/app/data
+      - JENKINS_URL=${JENKINS_URL:-http://localhost:9090}
+      - JENKINS_JOB=${JENKINS_JOB:-repo-sync-pipeline}
+      - JENKINS_USER=${JENKINS_USER:-admin}
+      - JENKINS_TOKEN=${JENKINS_TOKEN:-}
+      - REPO_SCOPE_URL=${REPO_SCOPE_URL:-}
       - TZ=Asia/Seoul
+
+volumes:
+  repo_manager_data:
+    driver: local

@@ -5,12 +5,23 @@ services:
       dockerfile: Dockerfile
     container_name: repo-manager-dev
     ports:
-      - "8081:8000"
+      - "${BIND_HOST:-127.0.0.1}:${PORT:-8081}:8000"
     volumes:
       - ./app:/app/app
-      - ./config.yaml:/app/config.yaml:ro
-      - ${HOME}/repo-manager-data:/app/data
+      - repo_manager_data:/app/data
+      # config.yaml 사용 시 아래 주석 해제
+      # - ./config.yaml:/app/config.yaml:ro
     environment:
       - CONFIG_PATH=/app/config.yaml
+      - DATA_DIR=/app/data
+      - JENKINS_URL=${JENKINS_URL:-http://localhost:9090}
+      - JENKINS_JOB=${JENKINS_JOB:-repo-sync-pipeline}
+      - JENKINS_USER=${JENKINS_USER:-admin}
+      - JENKINS_TOKEN=${JENKINS_TOKEN:-}
+      - REPO_SCOPE_URL=${REPO_SCOPE_URL:-}
       - TZ=Asia/Seoul
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+
+volumes:
+  repo_manager_data:
+    driver: local

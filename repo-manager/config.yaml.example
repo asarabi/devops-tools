@@ -1,25 +1,41 @@
-sync_interval_minutes: 240
+# ==============================================================================
+# Repo Manager Configuration Example (copy to config.yaml)
+# ==============================================================================
+# 환경 변수(JENKINS_URL, JENKINS_JOB, JENKINS_USER, JENKINS_TOKEN, REPO_SCOPE_URL,
+# SYNC_INTERVAL_MINUTES)가 설정되어 있으면 config.yaml 값보다 우선 적용됩니다.
 
-gerrit_instances:
-  - name: gerrit-main
-    url: https://gerrit.example.com
-    auth_type: http  # http or ssh
-    username: admin
-    password: secret
-    # ssh_key: ~/.ssh/id_rsa  # auth_type: ssh 일 때 사용
-    # ssh_port: 29418
+# --- Branch Migration & Sync 연동 ---
+jenkins:
+  url: "http://localhost:9090"
+  job_name: "repo-sync-pipeline"
+  username: "admin"
+  api_token: ""  # 미설정 시 시뮬레이션 모드로 실행 이력만 저장
 
-  - name: gerrit-secondary
-    url: https://gerrit2.example.com
-    auth_type: ssh
-    username: admin
-    ssh_key: ~/.ssh/id_rsa
-    ssh_port: 29418
+repo_scope:
+  url: ""  # 예: "http://localhost:8000" (미설정 시 내장 Mock 시뮬레이터 동작)
 
-github_instances:
-  - name: github-main
-    url: https://api.github.com
-    token: ghp_xxxxxxxxxxxx
-    orgs:
-      - my-org
-    # include_user_repos: true  # 개인 레포 포함 여부
+# --- Gerrit / GitHub 메타데이터 주기적 동기화 (선택 사항) ---
+sync_interval_minutes: 30
+
+gerrit_instances: []
+#  - name: gerrit-main
+#    url: https://gerrit.example.com
+#    auth_type: http  # http or ssh
+#    username: admin
+#    password: secret
+#
+#  - name: gerrit-secondary
+#    url: https://gerrit2.example.com
+#    auth_type: ssh
+#    username: admin
+#    ssh_key: ~/.ssh/id_rsa
+#    ssh_port: 29418
+#    strict_host_key_checking: true
+
+github_instances: []
+#  - name: github-main
+#    url: https://api.github.com
+#    token: ghp_xxxxxxxxxxxx
+#    orgs:
+#      - my-org
+#    include_user_repos: false
